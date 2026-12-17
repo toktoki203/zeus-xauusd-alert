@@ -184,8 +184,9 @@ def evaluate_barrier(paths: np.ndarray, side: str, entry: float, sl: float, tp: 
         else:
             time_pnls.append((sub[-1] - entry) if side == "BUY" else (entry - sub[-1]))
 
+    fill_ratio = n_filled / n_paths
     if n_filled == 0:
-        return {"fill": 0.0, "p_tp": 0.0, "p_sl": 0.0, "ev_usd": 0.0, "ev_r": 0.0}
+        return {"fill": 0.0, "p_tp": 0.0, "p_sl": 0.0, "ev_usd": 0.0, "eff_ev": 0.0}
 
     r_tp = abs(tp - entry)
     r_sl = abs(entry - sl)
@@ -195,69 +196,100 @@ def evaluate_barrier(paths: np.ndarray, side: str, entry: float, sl: float, tp: 
     e_time = float(np.mean(time_pnls)) if time_pnls else 0.0
     ev_usd = p_tp * r_tp - p_sl * r_sl + p_time * e_time - cost
     return {
-        "fill": (n_filled / n_paths) * 100,
+        "fill": fill_ratio * 100,
         "p_tp": p_tp * 100,
         "p_sl": p_sl * 100,
         "ev_usd": ev_usd,
-        "ev_r": ev_usd / r_sl if r_sl > 0 else 0.0,
+        "eff_ev": ev_usd * fill_ratio,
     }
 
 
-def build_signal(paths: np.ndarray, p0: float, sigma_m15: float, m15: dict, h1: dict, h4: dict) -> tuple[str, str, bool]:
+def format_scenario_block(label: str, side: str, entry: float, sl: float, tp1: float, tp2: float, stats: dict) -> str:
+    icon = "🔴" if side == "SELL" else "🟢"
+    return (
+        f"{icon} <b>{label}</b>\n"
+        f"• Entry: <code>{entry:,.2f}</code> | SL: <code>{sl:,.2f}</code>\n"
+        f"• TP1/TP2: <code>{tp1:,.2f}</code> / <code>{tp2:,.2f}</code>\n"
+        f"• Fill: <code>{stats['fill']:.1f}%</code> | EV: <code>{stats['ev_usd']:+.2f}$</code> | Eff_EV: <code>{stats['eff_ev']:+.2f}$</code>"
+    )
+
+
+def build_scenarios(paths: np.ndarray, p0: float, sigma_m15: float, m15: dict, h1: dict, h4: dict) -> tuple[str, str, bool]:
     biases = [m15["bias"], h1["bias"], h4["bias"]]
     sell_count = biases.count("BÁN")
     buy_count = biases.count("MUA")
 
-    sl_dist = max(round(sigma_m15 * 1.8, 1), 6.0)
-    tp1_dist = round(sl_dist * 1.2, 1)
+    sl_dist = max(round(sigma_m15 * 1.6, 1), 6.0)
+    tp1_dist = round(sl_dist * 1.3, 1)
     tp2_dist = round(sl_dist * 2.0, 1)
 
+    scenarios = []
+
     if sell_count >= 2:
-        entry = round(max(m15["ema20"], m15["ema50"]), 2)
-        if entry < p0 + 1.0:
-            entry = round(p0 + sigma_m15 * 0.8, 2)
-        sl = round(entry + sl_dist, 2)
-        tp1 = round(entry - tp1_dist, 2)
-        tp2 = round(entry - tp2_dist, 2)
-        inv = round(max(m15["ema20"], m15["sma20"]) + sigma_m15 * 0.8, 2)
-        stats = evaluate_barrier(paths, "SELL", entry, sl, tp2)
-        header = "🔴 <b>SELL PULLBACK — XAUUSD</b>"
-        body = (
-            f"🎯 <b>Entry:</b> <code>{entry:,.2f}</code>\n"
-            f"🛡 <b>SL:</b> <code>{sl:,.2f}</code> (-{sl_dist:.1f}$)\n"
-            f"✅ <b>TP1:</b> <code>{tp1:,.2f}</code> | <b>TP2:</b> <code>{tp2:,.2f}</code> (R:R 1:2.0)\n"
-            f"📈 <b>Khớp 90p:</b> {stats['fill']:.0f}% | <b>TP/SL:</b> {stats['p_tp']:.0f}% / {stats['p_sl']:.0f}%\n"
-            f"💡 <b>EV:</b> <code>{stats['ev_usd']:+.2f}$</code> (<code>{stats['ev_r']:+.2f}R</code>)\n"
-            f"⛔ <b>Hủy view giảm:</b> M15 đóng &gt; <code>{inv:,.2f}</code>"
-        )
-        return header, body, False
+        header = "🔴 <b>SELL BIAS — XAUUSD</b>"
+        is_wait = False
+        e_fast = round(p0 + sigma_m15 * 0.55, 2)
+        e_core = round(max(e_fast + 2.0, max(m15["ema20"], m15["ema50"])), 2)
+        e_deep = round(e_core + max(2.5, sigma_m15 * 0.65), 2)
+        specs = [
+            ("Sell Retest (Nhanh)", "SELL", e_fast),
+            ("Sell Core (Cân bằng)", "SELL", e_core),
+            ("Sell Deep (EV cao)", "SELL", e_deep),
+        ]
+        inv = round(e_deep + sigma_m15 * 0.5, 2)
+        inv_text = f"⛔ <b>Hủy view giảm:</b> M15 đóng &gt; <code>{inv:,.2f}</code>"
 
-    if buy_count >= 2:
-        entry = round(min(m15["ema20"], m15["ema50"]), 2)
-        if entry > p0 - 1.0:
-            entry = round(p0 - sigma_m15 * 0.8, 2)
-        sl = round(entry - sl_dist, 2)
-        tp1 = round(entry + tp1_dist, 2)
-        tp2 = round(entry + tp2_dist, 2)
-        inv = round(min(m15["ema20"], m15["sma20"]) - sigma_m15 * 0.8, 2)
-        stats = evaluate_barrier(paths, "BUY", entry, sl, tp2)
-        header = "🟢 <b>BUY PULLBACK — XAUUSD</b>"
-        body = (
-            f"🎯 <b>Entry:</b> <code>{entry:,.2f}</code>\n"
-            f"🛡 <b>SL:</b> <code>{sl:,.2f}</code> (-{sl_dist:.1f}$)\n"
-            f"✅ <b>TP1:</b> <code>{tp1:,.2f}</code> | <b>TP2:</b> <code>{tp2:,.2f}</code> (R:R 1:2.0)\n"
-            f"📈 <b>Khớp 90p:</b> {stats['fill']:.0f}% | <b>TP/SL:</b> {stats['p_tp']:.0f}% / {stats['p_sl']:.0f}%\n"
-            f"💡 <b>EV:</b> <code>{stats['ev_usd']:+.2f}$</code> (<code>{stats['ev_r']:+.2f}R</code>)\n"
-            f"⛔ <b>Hủy view tăng:</b> M15 đóng &lt; <code>{inv:,.2f}</code>"
-        )
-        return header, body, False
+    elif buy_count >= 2:
+        header = "🟢 <b>BUY BIAS — XAUUSD</b>"
+        is_wait = False
+        e_fast = round(p0 - sigma_m15 * 0.55, 2)
+        e_core = round(min(e_fast - 2.0, min(m15["ema20"], m15["ema50"])), 2)
+        e_deep = round(e_core - max(2.5, sigma_m15 * 0.65), 2)
+        specs = [
+            ("Buy Retest (Nhanh)", "BUY", e_fast),
+            ("Buy Core (Cân bằng)", "BUY", e_core),
+            ("Buy Deep (EV cao)", "BUY", e_deep),
+        ]
+        inv = round(e_deep - sigma_m15 * 0.5, 2)
+        inv_text = f"⛔ <b>Hủy view tăng:</b> M15 đóng &lt; <code>{inv:,.2f}</code>"
 
-    header = "⚪ <b>WAIT / TRUNG LẬP — XAUUSD</b>"
-    body = (
-        f"⏸ 3 khung chưa đồng pha — đứng ngoài chờ phá biên.\n"
-        f"📌 <b>Biên theo dõi:</b> <code>{m15['sma20'] - sl_dist:,.2f}</code> – <code>{m15['sma20'] + sl_dist:,.2f}</code>"
-    )
-    return header, body, True
+    else:
+        # Sideways / Neutral: still compute 3 concrete edge scenarios (upper Sell x2 + lower Buy x1 or vice versa by H4)
+        header = "⚪ <b>SIDEWAY / CANH BIÊN — XAUUSD</b>"
+        is_wait = True
+        sell_near = round(p0 + sigma_m15 * 0.75, 2)
+        sell_deep = round(p0 + sigma_m15 * 1.45, 2)
+        buy_near = round(p0 - sigma_m15 * 0.75, 2)
+        buy_deep = round(p0 - sigma_m15 * 1.45, 2)
+
+        if h4["bias"] == "BÁN":
+            specs = [
+                ("Sell Biên Trên (Nhanh)", "SELL", sell_near),
+                ("Sell Biên Sâu (EV cao)", "SELL", sell_deep),
+                ("Buy Quét Biên Dưới", "BUY", buy_deep),
+            ]
+        else:
+            specs = [
+                ("Buy Biên Dưới (Nhanh)", "BUY", buy_near),
+                ("Buy Biên Sâu (EV cao)", "BUY", buy_deep),
+                ("Sell Quét Biên Trên", "SELL", sell_deep),
+            ]
+        inv_text = f"📌 <b>Biên phá vỡ:</b> <code>{buy_deep:,.2f}</code> – <code>{sell_deep:,.2f}</code>"
+
+    for label, side, entry in specs:
+        if side == "SELL":
+            sl = round(entry + sl_dist, 2)
+            tp1 = round(entry - tp1_dist, 2)
+            tp2 = round(entry - tp2_dist, 2)
+        else:
+            sl = round(entry - sl_dist, 2)
+            tp1 = round(entry + tp1_dist, 2)
+            tp2 = round(entry + tp2_dist, 2)
+        stats = evaluate_barrier(paths, side, entry, sl, tp2)
+        scenarios.append(format_scenario_block(label, side, entry, sl, tp1, tp2, stats))
+
+    body = "<b>KỊCH BẢN (4h • phí 0.5$)</b>\n" + "\n\n".join(scenarios) + f"\n\n{inv_text}"
+    return header, body, is_wait
 
 
 def send_telegram(message: str, silent: bool = False):
@@ -277,7 +309,7 @@ def send_telegram(message: str, silent: bool = False):
 
 def format_message(now_vn: str, source_label: str, p0: float, sigma_m15: float, vol_ratio: float,
                    w_trend: float, m15: dict, h1: dict, h4: dict, paths: np.ndarray) -> tuple[str, bool]:
-    header, plan_body, is_wait = build_signal(paths, p0, sigma_m15, m15, h1, h4)
+    header, plan_body, is_wait = build_scenarios(paths, p0, sigma_m15, m15, h1, h4)
 
     p1 = paths[:, 60]
     p2 = paths[:, 120]
