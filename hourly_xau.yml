@@ -3,7 +3,7 @@ name: ZEUS Quant XAUUSD Hourly Alert
 on:
   schedule:
     # Chạy vào phút 0 mỗi giờ (UTC) - lưu ý GitHub có thể trễ nhẹ vài phút giờ cao điểm
-    - cron: '0 * * * *'
+    - cron: '57 * * * *'
   # Cho phép bấm chạy thử thủ công ngay trong tab Actions
   workflow_dispatch:
 
