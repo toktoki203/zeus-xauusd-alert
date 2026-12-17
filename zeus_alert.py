@@ -5,7 +5,6 @@ import numpy as np
 import pandas as pd
 import requests
 
-# Timezone Vietnam (GMT+7)
 VN_TZ = timezone(timedelta(hours=7))
 
 
@@ -28,8 +27,7 @@ def fetch_twelvedata(symbol: str, interval: str, outputsize: int, api_key: str) 
     for col in ["open", "high", "low", "close"]:
         df[col] = df[col].astype(float)
     df["datetime"] = pd.to_datetime(df["datetime"])
-    df = df.sort_values("datetime").reset_index(drop=True)
-    return df
+    return df.sort_values("datetime").reset_index(drop=True)
 
 
 def fetch_yfinance(ticker: str, interval: str, period: str) -> pd.DataFrame:
@@ -42,18 +40,16 @@ def fetch_yfinance(ticker: str, interval: str, period: str) -> pd.DataFrame:
     if isinstance(df.columns, pd.MultiIndex):
         df.columns = df.columns.get_level_values(0)
     df = df.rename(columns={"Open": "open", "High": "high", "Low": "low", "Close": "close"})
-    df = df[["open", "high", "low", "close"]].dropna().reset_index()
-    return df
+    return df[["open", "high", "low", "close"]].dropna().reset_index()
 
 
 def get_candles():
-    """Prefer Twelve Data XAU/USD if API key is provided; fallback to yfinance GC=F."""
     td_key = os.getenv("TWELVEDATA_API_KEY", "").strip()
     if td_key:
         m15 = fetch_twelvedata("XAU/USD", "15min", 250, td_key)
         h1 = fetch_twelvedata("XAU/USD", "1h", 250, td_key)
         h4 = fetch_twelvedata("XAU/USD", "4h", 250, td_key)
-        source_label = "XAU/USD Spot (Twelve Data)"
+        source_label = "XAU/USD Spot"
     else:
         m15 = fetch_yfinance("GC=F", "15m", "10d")
         h1 = fetch_yfinance("GC=F", "1h", "30d")
@@ -65,7 +61,7 @@ def get_candles():
             .dropna()
             .reset_index()
         )
-        source_label = "GC=F Proxy (yfinance — thêm TWELVEDATA_API_KEY để lấy giá Spot)"
+        source_label = "GC=F Proxy"
     return m15, h1, h4, source_label
 
 
@@ -74,8 +70,7 @@ def calc_rsi(close: pd.Series, period: int = 14) -> float:
     gain = delta.clip(lower=0).ewm(alpha=1 / period, adjust=False).mean()
     loss = (-delta.clip(upper=0)).ewm(alpha=1 / period, adjust=False).mean()
     rs = gain / loss.replace(0, np.nan)
-    rsi = 100 - (100 / (1 + rs))
-    return float(rsi.iloc[-1])
+    return float((100 - (100 / (1 + rs))).iloc[-1])
 
 
 def calc_adx(df: pd.DataFrame, period: int = 14) -> float:
@@ -92,8 +87,7 @@ def calc_adx(df: pd.DataFrame, period: int = 14) -> float:
     plus_di = 100 * pd.Series(plus_dm, index=df.index).ewm(alpha=1 / period, adjust=False).mean() / atr
     minus_di = 100 * pd.Series(minus_dm, index=df.index).ewm(alpha=1 / period, adjust=False).mean() / atr
     dx = 100 * (plus_di - minus_di).abs() / (plus_di + minus_di).replace(0, np.nan)
-    adx = dx.ewm(alpha=1 / period, adjust=False).mean()
-    return float(adx.iloc[-1])
+    return float(dx.ewm(alpha=1 / period, adjust=False).mean().iloc[-1])
 
 
 def analyze_tf(df: pd.DataFrame) -> dict:
@@ -110,19 +104,17 @@ def analyze_tf(df: pd.DataFrame) -> dict:
     rsi = calc_rsi(c, 14)
     adx = calc_adx(df, 14)
 
-    # Efficiency Ratio (10)
     net_change = abs(float(c.iloc[-1] - c.iloc[-11]))
     sum_changes = float(c.diff().abs().iloc[-10:].sum())
     er10 = net_change / sum_changes if sum_changes > 0 else 0.0
 
-    # Simple multi-MA vote
     bull_votes = sum(price > ma for ma in [ema10, ema20, ema50, ema200, sma20])
     if bull_votes >= 4:
-        bias = "MUA"
+        bias, icon = "MUA", "🟢"
     elif bull_votes <= 1:
-        bias = "BÁN"
+        bias, icon = "BÁN", "🔴"
     else:
-        bias = "TRUNG LẬP"
+        bias, icon = "TRUNG LẬP", "⚪"
 
     return {
         "price": price,
@@ -131,13 +123,13 @@ def analyze_tf(df: pd.DataFrame) -> dict:
         "ema50": ema50,
         "ema200": ema200,
         "sma20": sma20,
-        "std20": std20,
         "z20": z20,
         "rsi": rsi,
         "adx": adx,
         "er10": er10,
         "ema_spread": ema10 - ema20,
         "bias": bias,
+        "icon": icon,
     }
 
 
@@ -147,7 +139,7 @@ def parkinson_vol(df: pd.DataFrame, window: int) -> float:
     return float(math.sqrt(max(var, 0.0)) * df["close"].iloc[-1])
 
 
-def run_monte_carlo(p0: float, eq: float, sigma_m15: float, mu_m15: float, w_trend: float) -> dict:
+def simulate_paths(p0: float, eq: float, sigma_m15: float, mu_m15: float, w_trend: float) -> np.ndarray:
     rng = np.random.default_rng(42)
     n_paths = 20000
     t_mins = 240
@@ -166,50 +158,109 @@ def run_monte_carlo(p0: float, eq: float, sigma_m15: float, mu_m15: float, w_tre
             + theta_ou * (eq - paths[n_trend:, t]) * dt_bar
             + sigma_m15 * math.sqrt(dt_bar) * z[n_trend:, t]
         )
-
-    out = {}
-    for hrs in [1, 2, 4]:
-        p_end = paths[:, hrs * 60]
-        out[hrs] = {
-            "mean": float(np.mean(p_end)),
-            "p16": float(np.percentile(p_end, 16)),
-            "p84": float(np.percentile(p_end, 84)),
-            "p025": float(np.percentile(p_end, 2.5)),
-            "p975": float(np.percentile(p_end, 97.5)),
-        }
-    return out
+    return paths
 
 
-def eval_ev(p0: float, sigma_m15: float, mu_m15: float, w_trend: float, m15_info: dict, h1_info: dict, h4_info: dict):
-    """Build simple actionable pullback plan based on MTF bias."""
-    biases = [m15_info["bias"], h1_info["bias"], h4_info["bias"]]
+def evaluate_barrier(paths: np.ndarray, side: str, entry: float, sl: float, tp: float, fill_window: int = 90, cost: float = 0.5) -> dict:
+    n_paths = paths.shape[0]
+    n_filled = tp_hits = sl_hits = 0
+    time_pnls = []
+
+    for i in range(n_paths):
+        path = paths[i]
+        fills = np.where(path[: fill_window + 1] <= entry)[0] if side == "BUY" else np.where(path[: fill_window + 1] >= entry)[0]
+        if len(fills) == 0:
+            continue
+        sub = path[fills[0] :]
+        n_filled += 1
+        tp_idx = np.where(sub >= tp)[0] if side == "BUY" else np.where(sub <= tp)[0]
+        sl_idx = np.where(sub <= sl)[0] if side == "BUY" else np.where(sub >= sl)[0]
+        t_tp = tp_idx[0] if len(tp_idx) > 0 else 999999
+        t_sl = sl_idx[0] if len(sl_idx) > 0 else 999999
+        if t_tp < t_sl and t_tp < 999999:
+            tp_hits += 1
+        elif t_sl < t_tp and t_sl < 999999:
+            sl_hits += 1
+        else:
+            time_pnls.append((sub[-1] - entry) if side == "BUY" else (entry - sub[-1]))
+
+    if n_filled == 0:
+        return {"fill": 0.0, "p_tp": 0.0, "p_sl": 0.0, "ev_usd": 0.0, "ev_r": 0.0}
+
+    r_tp = abs(tp - entry)
+    r_sl = abs(entry - sl)
+    p_tp = tp_hits / n_filled
+    p_sl = sl_hits / n_filled
+    p_time = len(time_pnls) / n_filled
+    e_time = float(np.mean(time_pnls)) if time_pnls else 0.0
+    ev_usd = p_tp * r_tp - p_sl * r_sl + p_time * e_time - cost
+    return {
+        "fill": (n_filled / n_paths) * 100,
+        "p_tp": p_tp * 100,
+        "p_sl": p_sl * 100,
+        "ev_usd": ev_usd,
+        "ev_r": ev_usd / r_sl if r_sl > 0 else 0.0,
+    }
+
+
+def build_signal(paths: np.ndarray, p0: float, sigma_m15: float, m15: dict, h1: dict, h4: dict) -> tuple[str, str, bool]:
+    biases = [m15["bias"], h1["bias"], h4["bias"]]
     sell_count = biases.count("BÁN")
     buy_count = biases.count("MUA")
 
     sl_dist = max(round(sigma_m15 * 1.8, 1), 6.0)
-    tp_dist = round(sl_dist * 2.0, 1)
+    tp1_dist = round(sl_dist * 1.2, 1)
+    tp2_dist = round(sl_dist * 2.0, 1)
 
     if sell_count >= 2:
-        entry = round(max(m15_info["ema20"], m15_info["ema50"]), 2)
+        entry = round(max(m15["ema20"], m15["ema50"]), 2)
         if entry < p0 + 1.0:
             entry = round(p0 + sigma_m15 * 0.8, 2)
         sl = round(entry + sl_dist, 2)
-        tp = round(entry - tp_dist, 2)
-        inv = round(max(m15_info["ema20"], m15_info["sma20"]) + sigma_m15 * 0.8, 2)
-        return f"SELL PULLBACK @ <code>{entry:.2f}</code>\nSL: <code>{sl:.2f}</code> | TP: <code>{tp:.2f}</code> (R:R 1:2.0)\nHủy view giảm nếu M15 đóng &gt; <code>{inv:.2f}</code>"
-    elif buy_count >= 2:
-        entry = round(min(m15_info["ema20"], m15_info["ema50"]), 2)
+        tp1 = round(entry - tp1_dist, 2)
+        tp2 = round(entry - tp2_dist, 2)
+        inv = round(max(m15["ema20"], m15["sma20"]) + sigma_m15 * 0.8, 2)
+        stats = evaluate_barrier(paths, "SELL", entry, sl, tp2)
+        header = "🔴 <b>SELL PULLBACK — XAUUSD</b>"
+        body = (
+            f"🎯 <b>Entry:</b> <code>{entry:,.2f}</code>\n"
+            f"🛡 <b>SL:</b> <code>{sl:,.2f}</code> (-{sl_dist:.1f}$)\n"
+            f"✅ <b>TP1:</b> <code>{tp1:,.2f}</code> | <b>TP2:</b> <code>{tp2:,.2f}</code> (R:R 1:2.0)\n"
+            f"📈 <b>Khớp 90p:</b> {stats['fill']:.0f}% | <b>TP/SL:</b> {stats['p_tp']:.0f}% / {stats['p_sl']:.0f}%\n"
+            f"💡 <b>EV:</b> <code>{stats['ev_usd']:+.2f}$</code> (<code>{stats['ev_r']:+.2f}R</code>)\n"
+            f"⛔ <b>Hủy view giảm:</b> M15 đóng &gt; <code>{inv:,.2f}</code>"
+        )
+        return header, body, False
+
+    if buy_count >= 2:
+        entry = round(min(m15["ema20"], m15["ema50"]), 2)
         if entry > p0 - 1.0:
             entry = round(p0 - sigma_m15 * 0.8, 2)
         sl = round(entry - sl_dist, 2)
-        tp = round(entry + tp_dist, 2)
-        inv = round(min(m15_info["ema20"], m15_info["sma20"]) - sigma_m15 * 0.8, 2)
-        return f"BUY PULLBACK @ <code>{entry:.2f}</code>\nSL: <code>{sl:.2f}</code> | TP: <code>{tp:.2f}</code> (R:R 1:2.0)\nHủy view tăng nếu M15 đóng &lt; <code>{inv:.2f}</code>"
-    else:
-        return f"WAIT / TRUNG LẬP (3 khung chưa đồng pha)\nCanh biên M15 SMA20 <code>{m15_info['sma20']:.2f}</code> ± <code>{sl_dist:.1f}</code>"
+        tp1 = round(entry + tp1_dist, 2)
+        tp2 = round(entry + tp2_dist, 2)
+        inv = round(min(m15["ema20"], m15["sma20"]) - sigma_m15 * 0.8, 2)
+        stats = evaluate_barrier(paths, "BUY", entry, sl, tp2)
+        header = "🟢 <b>BUY PULLBACK — XAUUSD</b>"
+        body = (
+            f"🎯 <b>Entry:</b> <code>{entry:,.2f}</code>\n"
+            f"🛡 <b>SL:</b> <code>{sl:,.2f}</code> (-{sl_dist:.1f}$)\n"
+            f"✅ <b>TP1:</b> <code>{tp1:,.2f}</code> | <b>TP2:</b> <code>{tp2:,.2f}</code> (R:R 1:2.0)\n"
+            f"📈 <b>Khớp 90p:</b> {stats['fill']:.0f}% | <b>TP/SL:</b> {stats['p_tp']:.0f}% / {stats['p_sl']:.0f}%\n"
+            f"💡 <b>EV:</b> <code>{stats['ev_usd']:+.2f}$</code> (<code>{stats['ev_r']:+.2f}R</code>)\n"
+            f"⛔ <b>Hủy view tăng:</b> M15 đóng &lt; <code>{inv:,.2f}</code>"
+        )
+        return header, body, False
+
+    header = "⚪ <b>WAIT / TRUNG LẬP — XAUUSD</b>"
+    body = (
+        f"⏸ 3 khung chưa đồng pha — đứng ngoài chờ phá biên.\n"
+        f"📌 <b>Biên theo dõi:</b> <code>{m15['sma20'] - sl_dist:,.2f}</code> – <code>{m15['sma20'] + sl_dist:,.2f}</code>"
+    )
+    return header, body, True
 
 
-def send_telegram(message: str):
+def send_telegram(message: str, silent: bool = False):
     token = os.environ["TELEGRAM_BOT_TOKEN"]
     chat_id = os.environ["TELEGRAM_CHAT_ID"]
     url = f"https://api.telegram.org/bot{token}/sendMessage"
@@ -218,13 +269,39 @@ def send_telegram(message: str):
         "text": message,
         "parse_mode": "HTML",
         "disable_web_page_preview": True,
+        "disable_notification": silent,
     }
     r = requests.post(url, json=payload, timeout=20)
     r.raise_for_status()
 
 
+def format_message(now_vn: str, source_label: str, p0: float, sigma_m15: float, vol_ratio: float,
+                   w_trend: float, m15: dict, h1: dict, h4: dict, paths: np.ndarray) -> tuple[str, bool]:
+    header, plan_body, is_wait = build_signal(paths, p0, sigma_m15, m15, h1, h4)
+
+    p1 = paths[:, 60]
+    p2 = paths[:, 120]
+    p4 = paths[:, 240]
+
+    msg = (
+        f"{header}\n"
+        f"🕒 {now_vn} GMT+7 • {source_label}\n"
+        f"💰 <b>Giá:</b> <code>{p0:,.2f}</code> | σM15: <code>{sigma_m15:.2f}$</code> ({vol_ratio:.2f}x)\n\n"
+        f"{plan_body}\n\n"
+        f"<b>ĐA KHUNG</b>\n"
+        f"{m15['icon']} M15 <b>{m15['bias']}</b> | {h1['icon']} H1 <b>{h1['bias']}</b> | {h4['icon']} H4 <b>{h4['bias']}</b>\n"
+        f"RSI <code>{m15['rsi']:.1f}</code> • ADX <code>{m15['adx']:.1f}</code> • Z20 <code>{m15['z20']:+.2f}</code> • ER <code>{m15['er10']:.2f}</code>\n"
+        f"EMA10/20/50/200: <code>{m15['ema10']:.1f}/{m15['ema20']:.1f}/{m15['ema50']:.1f}/{m15['ema200']:.1f}</code>\n\n"
+        f"<b>MONTE CARLO</b> <i>(Trend {w_trend*100:.0f}% / OU {(1-w_trend)*100:.0f}%)</i>\n"
+        f"1h: <code>{np.mean(p1):,.2f}</code> [{np.percentile(p1,16):,.1f}–{np.percentile(p1,84):,.1f}]\n"
+        f"2h: <code>{np.mean(p2):,.2f}</code> [{np.percentile(p2,16):,.1f}–{np.percentile(p2,84):,.1f}]\n"
+        f"4h: <code>{np.mean(p4):,.2f}</code> [{np.percentile(p4,16):,.1f}–{np.percentile(p4,84):,.1f}]"
+    )
+    return msg, is_wait
+
+
 def main():
-    now_vn = datetime.now(VN_TZ).strftime("%H:%M %d/%m/%Y")
+    now_vn = datetime.now(VN_TZ).strftime("%H:%M %d/%m")
     m15_df, h1_df, h4_df, source_label = get_candles()
 
     m15 = analyze_tf(m15_df)
@@ -237,31 +314,15 @@ def main():
     vol_ratio = sigma_short / sigma_base if sigma_base > 0 else 1.0
     sigma_m15 = 0.55 * sigma_short + 0.45 * sigma_base
 
-    # Weight trend vs OU based on ADX & ER
     w_trend = float(np.clip((m15["er10"] + m15["adx"] / 50.0) / 2.0, 0.30, 0.70))
     mu_m15 = float(np.clip(m15["ema_spread"] * 0.25, -2.0, 2.0))
     eq_price = float((m15["ema20"] + h1["ema20"]) / 2.0)
 
-    mc = run_monte_carlo(p0, eq_price, sigma_m15, mu_m15, w_trend)
-    plan_text = eval_ev(p0, sigma_m15, mu_m15, w_trend, m15, h1, h4)
+    paths = simulate_paths(p0, eq_price, sigma_m15, mu_m15, w_trend)
+    msg, is_wait = format_message(now_vn, source_label, p0, sigma_m15, vol_ratio, w_trend, m15, h1, h4, paths)
 
-    msg = (
-        f"⚡ <b>ZEUS QUANT — XAUUSD ({now_vn} GMT+7)</b>\n"
-        f"<i>Nguồn: {source_label}</i>\n\n"
-        f"💰 <b>Giá hiện tại:</b> <code>{p0:,.2f}</code>\n"
-        f"📊 <b>Đa khung:</b> M15 <b>{m15['bias']}</b> | H1 <b>{h1['bias']}</b> | H4 <b>{h4['bias']}</b>\n"
-        f"• M15: RSI <code>{m15['rsi']:.1f}</code> | ADX <code>{m15['adx']:.1f}</code> | Z20 <code>{m15['z20']:+.2f}</code> | ER10 <code>{m15['er10']:.2f}</code>\n"
-        f"• Biến động: σM15 <code>{sigma_m15:.2f}</code> | Vol Ratio <code>{vol_ratio:.2f}x</code>\n"
-        f"• M15 EMA10/20/50/200: <code>{m15['ema10']:.1f} / {m15['ema20']:.1f} / {m15['ema50']:.1f} / {m15['ema200']:.1f}</code>\n\n"
-        f"🎲 <b>Monte Carlo (wTrend {w_trend*100:.0f}% / OU {(1-w_trend)*100:.0f}%):</b>\n"
-        f"• <b>1h:</b> E[P] <code>{mc[1]['mean']:.2f}</code> | 68% [<code>{mc[1]['p16']:.2f}–{mc[1]['p84']:.2f}</code>]\n"
-        f"• <b>2h:</b> E[P] <code>{mc[2]['mean']:.2f}</code> | 68% [<code>{mc[2]['p16']:.2f}–{mc[2]['p84']:.2f}</code>]\n"
-        f"• <b>4h:</b> E[P] <code>{mc[4]['mean']:.2f}</code> | 68% [<code>{mc[4]['p16']:.2f}–{mc[4]['p84']:.2f}</code>]\n\n"
-        f"🎯 <b>Kế hoạch gợi ý:</b>\n{plan_text}"
-    )
-
-    send_telegram(msg)
-    print("Sent Telegram alert successfully!")
+    send_telegram(msg, silent=is_wait)
+    print(f"Sent Telegram alert successfully! (silent={is_wait})")
 
 
 if __name__ == "__main__":
