@@ -399,14 +399,14 @@ def build_scenarios(
     if effective_gate == "LONG_ONLY":
         header = f"🟢 <b>LONG ONLY ({qm.get('regime', 'HTF')}) — XAUUSD</b>"
         is_wait = False
-        e_core = round(min(p0 - sigma_m15 * 0.65, max(m15["ema10"], m15["kijun"])), 2)
-        e_deep = round(min(e_core - max(2.5, sigma_m15 * 0.55), h1["ema20"] if h1["ema20"] < e_core else m15["ema20"]), 2)
-        e_ext = round(e_deep - max(3.0, sigma_m15 * 0.70), 2)
+        e_near = round(min(p0 - sigma_m15 * 0.35, h1["hull9"]), 2)
+        e_core = round(min(e_near - 1.5, max(m15["ema10"], m15["kijun"])), 2)
+        e_deep = round(min(e_core - max(2.5, sigma_m15 * 0.50), h1["ema20"] if h1["ema20"] < e_core else m15["ema20"]), 2)
         inv_level = round(e_deep - 3.5, 2)
         for label, entry in [
-            ("Buy Core (EMA10/Kijun)", e_core),
-            ("Buy Deep (H1 Support)", e_deep),
-            ("Buy Sweep (Cực trị)", e_ext),
+            ("Buy Near (H1 Hull9)", e_near),
+            ("Buy Core (M15 EMA10/Kijun)", e_core),
+            ("Buy Deep (M15/H1 EMA20)", e_deep),
         ]:
             sl = round(entry - min_sl, 2)
             tp1 = round(entry + min_sl * 1.3, 2)
@@ -417,14 +417,14 @@ def build_scenarios(
     elif effective_gate == "SHORT_ONLY":
         header = f"🔴 <b>SHORT ONLY ({qm.get('regime', 'HTF')}) — XAUUSD</b>"
         is_wait = False
-        e_core = round(max(p0 + sigma_m15 * 0.65, min(m15["ema10"], m15["kijun"])), 2)
-        e_deep = round(max(e_core + max(2.5, sigma_m15 * 0.55), h1["ema20"] if h1["ema20"] > e_core else m15["ema20"]), 2)
-        e_ext = round(e_deep + max(3.0, sigma_m15 * 0.70), 2)
+        e_near = round(max(p0 + sigma_m15 * 0.35, h1["hull9"]), 2)
+        e_core = round(max(e_near + 1.5, min(m15["ema10"], m15["kijun"])), 2)
+        e_deep = round(max(e_core + max(2.5, sigma_m15 * 0.50), h1["ema20"] if h1["ema20"] > e_core else m15["ema20"]), 2)
         inv_level = round(e_deep + 3.5, 2)
         for label, entry in [
-            ("Sell Core (EMA10/Kijun)", e_core),
-            ("Sell Deep (H1 Resistance)", e_deep),
-            ("Sell Sweep (Cực trị)", e_ext),
+            ("Sell Near (H1 Hull9)", e_near),
+            ("Sell Core (M15 EMA10/Kijun)", e_core),
+            ("Sell Deep (M15/H1 EMA20)", e_deep),
         ]:
             sl = round(entry + min_sl, 2)
             tp1 = round(entry - min_sl * 1.3, 2)
