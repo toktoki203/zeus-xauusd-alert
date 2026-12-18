@@ -1,9 +1,13 @@
+import argparse
+import csv
 import os
 import math
 from datetime import datetime, timezone, timedelta
 import numpy as np
 import pandas as pd
 import requests
+
+from quantum_models import evaluate_quantum_state
 
 VN_TZ = timezone(timedelta(hours=7))
 
@@ -438,9 +442,52 @@ def send_telegram(message: str, silent: bool = False):
     r.raise_for_status()
 
 
+def append_daily_backlog(now_dt: datetime, p0: float, htf_gate: str, qm: dict, daily_dir: str = "data/daily") -> str:
+    """Append hourly alert snapshot to data/daily/YYYY-MM-DD_alert_backlog.csv for self-review."""
+    os.makedirs(daily_dir, exist_ok=True)
+    day_str = now_dt.strftime("%Y-%m-%d")
+    out_path = os.path.join(daily_dir, f"{day_str}_alert_backlog.csv")
+    row = {
+        "dt_vn": now_dt.strftime("%Y-%m-%d %H:%M:%S"),
+        "price": round(p0, 2),
+        "htf_gate": htf_gate,
+        "verdict": qm["verdict"],
+        "block_reason": qm["block_reason"],
+        "vol_ratio": qm["vol_ratio"],
+        "wavelet_slope": qm["wavelet_slope"],
+        "wavelet_er": qm["wavelet_er"],
+        "heston_mr": qm["heston_mr"],
+        "heston_rho": qm["heston_rho"],
+        "qkernel_fv": qm["qkernel_fv"],
+        "qkernel_z": qm["qkernel_z"],
+        "footprint_delta": qm["footprint_delta"],
+        "absorption": qm["absorption"],
+        "wall_above_atr": qm["wall_above_atr"],
+        "wall_below_atr": qm["wall_below_atr"],
+    }
+    file_exists = os.path.exists(out_path)
+    with open(out_path, "a", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=list(row.keys()))
+        if not file_exists:
+            writer.writeheader()
+        writer.writerow(row)
+    return out_path
+
+
 def format_message(now_vn: str, source_label: str, p0: float, sigma_m15: float, vol_ratio: float,
-                   w_trend: float, m15: dict, h1: dict, h4: dict, q: dict, paths: np.ndarray, htf_gate: str) -> tuple[str, bool]:
+                   w_trend: float, m15: dict, h1: dict, h4: dict, q: dict, paths: np.ndarray,
+                   htf_gate: str, qm: dict) -> tuple[str, bool]:
     header, plan_body, is_wait = build_scenarios(paths, p0, sigma_m15, m15, h1, h4, q, htf_gate)
+
+    if qm["verdict"] == "BLOCKED":
+        is_wait = True
+        qm_badge = f"⛔ <b>BLOCKED</b> (<code>{qm['block_reason']}</code>)"
+    elif qm["verdict"] == "LONG_CONFIRMED":
+        qm_badge = "🟢 <b>LONG CONFIRMED</b>"
+    elif qm["verdict"] == "SHORT_CONFIRMED":
+        qm_badge = "🔴 <b>SHORT CONFIRMED</b>"
+    else:
+        qm_badge = "⚪ <b>NEUTRAL</b> (Chưa đủ ngưỡng q-Kernel/Wavelet)"
 
     p1 = paths[:, 60]
     p2 = paths[:, 120]
@@ -450,6 +497,11 @@ def format_message(now_vn: str, source_label: str, p0: float, sigma_m15: float, 
         f"{header}\n"
         f"🕒 {now_vn} GMT+7 • {source_label}\n"
         f"💰 <b>Giá:</b> <code>{p0:,.2f}</code> | σM15: <code>{sigma_m15:.2f}$</code> ({vol_ratio:.2f}x)\n\n"
+        f"🔬 <b>ĐỊNH LƯỢNG v3.0 (Self-Improved)</b> • {qm_badge}\n"
+        f"• q-Kernel (q=1.65): FV <code>{qm['qkernel_fv']:,.2f}</code> | Z <code>{qm['qkernel_z']:+.2f}</code>\n"
+        f"• Wavelet Haar: Slope <code>{qm['wavelet_slope']:+.4f}</code> | ER <code>{qm['wavelet_er']:.2f}</code>\n"
+        f"• GARCH/EWMA: <code>{qm['vol_ratio']:.2f}x</code> | Heston MR <code>{qm['heston_mr']:+.2f}</code> (ρ <code>{qm['heston_rho']:+.2f}</code>)\n"
+        f"• Footprint Δ: <code>{qm['footprint_delta']:+.2f}</code> | Wall ↑/↓: <code>{qm['wall_above_atr']:.2f}</code>/<code>{qm['wall_below_atr']:.2f}</code> ATR\n\n"
         f"⚛️ <b>LƯỢNG TỬ (Schrödinger + WKB)</b>\n"
         f"• Kỳ vọng ⟨x⟩: <code>{q['e_x']:,.2f}</code> ± <code>{q['delta_x']:.1f}$</code> (n0: {q['w0']:.0f}% | n1: {q['w1']:.0f}%)\n"
         f"• Đỉnh n=0: <code>{q['peak_n0']:,.2f}</code> | Nút n=1: <code>{q['node_dn_n1']:,.2f}</code> / <code>{q['node_up_n1']:,.2f}</code>\n"
@@ -467,9 +519,24 @@ def format_message(now_vn: str, source_label: str, p0: float, sigma_m15: float, 
     return msg, is_wait
 
 
+def load_local_test_candles(csv_path: str):
+    """Load local OHLCV CSV (e.g., H1) for offline dry-run verification."""
+    df = pd.read_csv(csv_path).tail(300).reset_index(drop=True)
+    return df, df, df, f"Local CSV ({os.path.basename(csv_path)})"
+
+
 def main():
-    now_vn = datetime.now(VN_TZ).strftime("%H:%M %d/%m")
-    m15_df, h1_df, h4_df, source_label = get_candles()
+    parser = argparse.ArgumentParser(description="ZEUS Quant v3.0 XAUUSD Alert")
+    parser.add_argument("--dry-run", action="store_true", help="Print alert message without sending to Telegram")
+    parser.add_argument("--csv-test", help="Optional local CSV path for offline verification")
+    args = parser.parse_args()
+
+    now_dt = datetime.now(VN_TZ)
+    now_vn = now_dt.strftime("%H:%M %d/%m")
+    if args.csv_test:
+        m15_df, h1_df, h4_df, source_label = load_local_test_candles(args.csv_test)
+    else:
+        m15_df, h1_df, h4_df, source_label = get_candles()
 
     m15 = analyze_tf(m15_df)
     h1 = analyze_tf(h1_df)
@@ -485,6 +552,7 @@ def main():
 
     htf_gate = get_htf_gate(h1, h4)
     q = solve_quantum_well(p0, sigma_1h, m15, h1, h4, pivots)
+    qm = evaluate_quantum_state(h1_df)
 
     # ZEUS v2.1: 65% H1 drift + 35% M15 drift (stops M15 noise from inverting HTF trend)
     drift_h1 = float(np.clip(h1["ema_spread"] * 0.14, -1.2, 1.2))
@@ -493,10 +561,18 @@ def main():
     w_trend = float(np.clip(0.35 + (h1["adx"] / 50.0) * 0.52, 0.40, 0.70))
 
     paths = simulate_paths(p0, q["x0"], sigma_m15, mu_m15, w_trend)
-    msg, is_wait = format_message(now_vn, source_label, p0, sigma_m15, vol_ratio, w_trend, m15, h1, h4, q, paths, htf_gate)
+    msg, is_wait = format_message(
+        now_vn, source_label, p0, sigma_m15, vol_ratio, w_trend, m15, h1, h4, q, paths, htf_gate, qm
+    )
 
-    send_telegram(msg, silent=is_wait)
-    print(f"Sent ZEUS Quant v2.1 alert successfully! (gate={htf_gate}, silent={is_wait})")
+    backlog_path = append_daily_backlog(now_dt, p0, htf_gate, qm)
+
+    if args.dry_run:
+        print(msg)
+        print(f"\n[DRY-RUN] Backlog saved to: {backlog_path} | gate={htf_gate} | qm={qm['verdict']} | silent={is_wait}")
+    else:
+        send_telegram(msg, silent=is_wait)
+        print(f"Sent ZEUS Quant v3.0 alert successfully! (gate={htf_gate}, qm={qm['verdict']}, silent={is_wait}, backlog={backlog_path})")
 
 
 if __name__ == "__main__":
