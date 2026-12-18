@@ -644,6 +644,14 @@ def main():
     q = solve_quantum_well(p0, sigma_1h, m15, h1, h4, pivots)
     qm = evaluate_quantum_state(h1_df)
 
+    # Calibrated Dual-Hamiltonian switch: on high-range trend days (>=35$) with M15=H1=H4 aligned
+    # and R_K >= 0.85, disable artificial OU pull-back so pullbacks are priced as Scattering Trend.
+    if qm["regime"] == "BOUND_SIDEWAY" and qm["r_kinetic"] >= 0.85 and qm["day_range"] >= 35.0:
+        if m15["bias"] == "MUA" and h1["bias"] == "MUA" and h4["bias"] == "MUA":
+            qm["regime"] = "SCATTERING_BULL"
+        elif m15["bias"] == "BÁN" and h1["bias"] == "BÁN" and h4["bias"] == "BÁN":
+            qm["regime"] = "SCATTERING_BEAR"
+
     # Update existing tracked setups (PENDING -> FILLED -> TP1_BE -> TP2/SL)
     existing_setups = load_active_setups()
     active_setups, tracker_updates = update_active_setups(existing_setups, m15_df, now_vn)
