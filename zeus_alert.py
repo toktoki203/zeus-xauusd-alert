@@ -2,6 +2,7 @@ import argparse
 import csv
 import os
 import math
+import time
 from datetime import datetime, timezone, timedelta
 import numpy as np
 import pandas as pd
@@ -525,11 +526,26 @@ def load_local_test_candles(csv_path: str):
     return df, df, df, f"Local CSV ({os.path.basename(csv_path)})"
 
 
+def wait_until_exact_hour(target_second: int = 2) -> None:
+    """If started early (minute 50-59), sleep until exact top of the next hour (:00:02) so H1/M15 candle is closed."""
+    now = datetime.now(timezone.utc)
+    if now.minute >= 50:
+        next_hour = (now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1, seconds=target_second))
+        wait_sec = (next_hour - now).total_seconds()
+        if 0 < wait_sec <= 620:
+            print(f"[Exact-Hour] Waiting {wait_sec:.1f}s until {next_hour.strftime('%H:%M:%S')} UTC...")
+            time.sleep(wait_sec)
+
+
 def main():
     parser = argparse.ArgumentParser(description="ZEUS Quant v3.0 XAUUSD Alert")
     parser.add_argument("--dry-run", action="store_true", help="Print alert message without sending to Telegram")
     parser.add_argument("--csv-test", help="Optional local CSV path for offline verification")
+    parser.add_argument("--wait-exact-hour", action="store_true", help="Wait until :00:02 of next hour before fetching & alerting")
     args = parser.parse_args()
+
+    if args.wait_exact_hour and not args.dry_run:
+        wait_until_exact_hour(target_second=2)
 
     now_dt = datetime.now(VN_TZ)
     now_vn = now_dt.strftime("%H:%M %d/%m")
