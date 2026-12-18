@@ -231,6 +231,25 @@ def evaluate_quantum_state(df: pd.DataFrame, cfg: QuantumConfig | None = None) -
         else:
             verdict = "SHORT_CONFIRMED"
 
+    # Dual-Hamiltonian v4.0: Kinetic-to-Potential Energy Ratio (R_K)
+    # Kinetic energy proxy: 4-bar directional displacement + 24h range expansion vs ATR
+    disp_4 = abs(float(closes[-1] - closes[-5])) if len(closes) >= 5 else 0.0
+    day_bars = min(24, len(closes))
+    day_range = float(np.max(highs[-day_bars:]) - np.min(lows[-day_bars:]))
+    r_kinetic = round(
+        0.55 * (disp_4 / max(atr * 1.2, 1e-6))
+        + 0.45 * (day_range / max(atr * 3.5, 1e-6)),
+        2,
+    )
+    if r_kinetic < 1.0:
+        regime = "BOUND_SIDEWAY"
+    elif wavelet_slope >= 0 and q_z >= 0:
+        regime = "SCATTERING_BULL"
+    elif wavelet_slope < 0 and q_z < 0:
+        regime = "SCATTERING_BEAR"
+    else:
+        regime = "SCATTERING_BULL" if (closes[-1] >= closes[-min(5, len(closes))]) else "SCATTERING_BEAR"
+
     return {
         "ewma_vol": round(ewma_v, 6),
         "garch_vol": round(garch_v, 6),
@@ -246,6 +265,9 @@ def evaluate_quantum_state(df: pd.DataFrame, cfg: QuantumConfig | None = None) -
         "wall_above_atr": round(wall_above / atr, 2) if wall_above < 900 else 9.99,
         "wall_below_atr": round(wall_below / atr, 2) if wall_below < 900 else 9.99,
         "atr14": round(atr, 2),
+        "r_kinetic": r_kinetic,
+        "regime": regime,
+        "day_range": round(day_range, 2),
         "verdict": verdict,
         "block_reason": block_reason,
     }

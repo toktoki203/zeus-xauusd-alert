@@ -9,6 +9,7 @@ import pandas as pd
 import requests
 
 from quantum_models import evaluate_quantum_state
+from setup_tracker import load_active_setups, save_active_setups, update_active_setups, register_new_setups
 
 VN_TZ = timezone(timedelta(hours=7))
 
@@ -287,25 +288,53 @@ def solve_quantum_well(p0: float, sigma_1h: float, m15: dict, h1: dict, h4: dict
     }
 
 
-def simulate_paths(p0: float, eq: float, sigma_m15: float, mu_m15: float, w_trend: float) -> np.ndarray:
+def simulate_paths(
+    p0: float, eq: float, sigma_m15: float, mu_m15: float, w_trend: float, regime: str = "BOUND_SIDEWAY"
+) -> np.ndarray:
+    """
+    ZEUS Quant v4.0 — Dual-Hamiltonian Jump-Diffusion Monte Carlo (25,000 paths, Student-t nu=4.5):
+      - BOUND_SIDEWAY (R_K < 1.0): Mixed Trend + OU Harmonic Well mean-reversion to eq.
+      - SCATTERING_BULL / SCATTERING_BEAR (R_K >= 1.0): Free propagating wavepacket (no fake OU rubber-band).
+    """
     rng = np.random.default_rng(42)
-    n_paths = 20000
+    n_paths = 25000
     t_mins = 240
     dt_bar = 1.0 / 15.0
-    n_trend = int(n_paths * w_trend)
     theta_ou = 0.18
+
+    # Student-t (df=4.5) normalized to unit variance: std(t_df) = sqrt(df / (df - 2))
+    df_t = 4.5
+    t_scale = math.sqrt((df_t - 2.0) / df_t)
+    z = rng.standard_t(df_t, size=(n_paths, t_mins)) * t_scale
+
+    # Rare Poisson jump component (~1.2% chance per hour -> 0.0002 per minute)
+    jump_mask = rng.random((n_paths, t_mins)) < 0.0002
+    jump_sizes = rng.normal(0.0, sigma_m15 * 0.9, size=(n_paths, t_mins)) * jump_mask
 
     paths = np.zeros((n_paths, t_mins + 1))
     paths[:, 0] = p0
-    z = rng.standard_normal((n_paths, t_mins))
 
-    for t in range(t_mins):
-        paths[:n_trend, t + 1] = paths[:n_trend, t] + mu_m15 * dt_bar + sigma_m15 * math.sqrt(dt_bar) * z[:n_trend, t]
-        paths[n_trend:, t + 1] = (
-            paths[n_trend:, t]
-            + theta_ou * (eq - paths[n_trend:, t]) * dt_bar
-            + sigma_m15 * math.sqrt(dt_bar) * z[n_trend:, t]
-        )
+    if regime in ("SCATTERING_BULL", "SCATTERING_BEAR"):
+        # Free wavepacket: 100% scattering trend, zero artificial OU pull-back
+        n_trend = n_paths
+        # Ensure drift sign matches scattering direction
+        vg = abs(mu_m15) if regime == "SCATTERING_BULL" else -abs(mu_m15)
+        if abs(vg) < 0.15:
+            vg = 0.25 if regime == "SCATTERING_BULL" else -0.25
+        for t in range(t_mins):
+            paths[:, t + 1] = paths[:, t] + vg * dt_bar + sigma_m15 * math.sqrt(dt_bar) * z[:, t] + jump_sizes[:, t]
+    else:
+        n_trend = int(n_paths * w_trend)
+        for t in range(t_mins):
+            paths[:n_trend, t + 1] = (
+                paths[:n_trend, t] + mu_m15 * dt_bar + sigma_m15 * math.sqrt(dt_bar) * z[:n_trend, t] + jump_sizes[:n_trend, t]
+            )
+            paths[n_trend:, t + 1] = (
+                paths[n_trend:, t]
+                + theta_ou * (eq - paths[n_trend:, t]) * dt_bar
+                + sigma_m15 * math.sqrt(dt_bar) * z[n_trend:, t]
+                + jump_sizes[n_trend:, t]
+            )
     return paths
 
 
@@ -352,17 +381,28 @@ def evaluate_barrier(paths: np.ndarray, side: str, entry: float, sl: float, tp: 
     }
 
 
-def build_scenarios(paths: np.ndarray, p0: float, sigma_m15: float, m15: dict, h1: dict, h4: dict, q: dict, htf_gate: str) -> tuple[str, str, bool]:
-    # ZEUS v2.1: Minimum SL = 2.0 * sigma_M15 (anti-noise-tunneling)
+def build_scenarios(
+    paths: np.ndarray, p0: float, sigma_m15: float, m15: dict, h1: dict, h4: dict, q: dict, htf_gate: str, qm: dict
+) -> tuple[str, str, bool, list[dict]]:
+    # ZEUS v4.0: Minimum SL = 2.0 * sigma_M15 (anti-noise-tunneling), unit = 0.01 lot (1 oz)
     min_sl = max(7.5, round(sigma_m15 * 2.0, 1))
     specs = []
+    inv_level = p0
 
-    if htf_gate == "LONG_ONLY":
-        header = "🟢 <b>LONG ONLY (HTF Gate H1/H4) — XAUUSD</b>"
+    # Dual-Hamiltonian Regime overrides HTF Gate when R_K >= 1.0
+    effective_gate = htf_gate
+    if qm.get("regime") == "SCATTERING_BULL":
+        effective_gate = "LONG_ONLY"
+    elif qm.get("regime") == "SCATTERING_BEAR":
+        effective_gate = "SHORT_ONLY"
+
+    if effective_gate == "LONG_ONLY":
+        header = f"🟢 <b>LONG ONLY ({qm.get('regime', 'HTF')}) — XAUUSD</b>"
         is_wait = False
-        e_core = round(min(p0 - sigma_m15 * 0.85, max(m15["ema10"], m15["kijun"])), 2)
-        e_deep = round(min(e_core - 2.5, h1["ema200"] if h1["ema200"] < e_core else m15["ema20"]), 2)
-        e_ext = round(e_deep - max(3.0, sigma_m15 * 0.75), 2)
+        e_core = round(min(p0 - sigma_m15 * 0.65, max(m15["ema10"], m15["kijun"])), 2)
+        e_deep = round(min(e_core - max(2.5, sigma_m15 * 0.55), h1["ema20"] if h1["ema20"] < e_core else m15["ema20"]), 2)
+        e_ext = round(e_deep - max(3.0, sigma_m15 * 0.70), 2)
+        inv_level = round(e_deep - 3.5, 2)
         for label, entry in [
             ("Buy Core (EMA10/Kijun)", e_core),
             ("Buy Deep (H1 Support)", e_deep),
@@ -372,14 +412,15 @@ def build_scenarios(paths: np.ndarray, p0: float, sigma_m15: float, m15: dict, h
             tp1 = round(entry + min_sl * 1.3, 2)
             tp2 = round(entry + min_sl * 2.0, 2)
             specs.append((label, "BUY", entry, sl, tp1, tp2))
-        inv_text = f"⛔ <b>Khóa Sell ngược H1!</b> Chỉ hủy Buy nếu M15 đóng &lt; <code>{e_deep - 3.5:,.2f}</code>"
+        inv_text = f"⛔ <b>Khóa Sell ngược pha!</b> Hủy toàn bộ Buy nếu M15 đóng &lt; <code>{inv_level:,.2f}</code>"
 
-    elif htf_gate == "SHORT_ONLY":
-        header = "🔴 <b>SHORT ONLY (HTF Gate H1/H4) — XAUUSD</b>"
+    elif effective_gate == "SHORT_ONLY":
+        header = f"🔴 <b>SHORT ONLY ({qm.get('regime', 'HTF')}) — XAUUSD</b>"
         is_wait = False
-        e_core = round(max(p0 + sigma_m15 * 0.85, min(m15["ema10"], m15["kijun"])), 2)
-        e_deep = round(max(e_core + 2.5, h1["ema200"] if h1["ema200"] > e_core else m15["ema20"]), 2)
-        e_ext = round(e_deep + max(3.0, sigma_m15 * 0.75), 2)
+        e_core = round(max(p0 + sigma_m15 * 0.65, min(m15["ema10"], m15["kijun"])), 2)
+        e_deep = round(max(e_core + max(2.5, sigma_m15 * 0.55), h1["ema20"] if h1["ema20"] > e_core else m15["ema20"]), 2)
+        e_ext = round(e_deep + max(3.0, sigma_m15 * 0.70), 2)
+        inv_level = round(e_deep + 3.5, 2)
         for label, entry in [
             ("Sell Core (EMA10/Kijun)", e_core),
             ("Sell Deep (H1 Resistance)", e_deep),
@@ -389,13 +430,14 @@ def build_scenarios(paths: np.ndarray, p0: float, sigma_m15: float, m15: dict, h
             tp1 = round(entry - min_sl * 1.3, 2)
             tp2 = round(entry - min_sl * 2.0, 2)
             specs.append((label, "SELL", entry, sl, tp1, tp2))
-        inv_text = f"⛔ <b>Khóa Buy ngược H1!</b> Chỉ hủy Sell nếu M15 đóng &gt; <code>{e_deep + 3.5:,.2f}</code>"
+        inv_text = f"⛔ <b>Khóa Buy ngược pha!</b> Hủy toàn bộ Sell nếu M15 đóng &gt; <code>{inv_level:,.2f}</code>"
 
     else:
-        header = "⚪ <b>SIDEWAY / CANH BIÊN — XAUUSD</b>"
+        header = "⚪ <b>BOUND SIDEWAY / CANH BIÊN — XAUUSD</b>"
         is_wait = True
         s1 = round(max(p0 + sigma_m15 * 1.0, q["up_wall"]), 2)
         b1 = round(min(p0 - sigma_m15 * 1.0, q["dn_wall"]), 2)
+        inv_level = round(s1 + 3.5, 2)
         specs = [
             ("Sell Rào Trên", "SELL", s1, round(s1 + min_sl, 2), round(q["peak_n0"], 2), round(q["node_dn_n1"], 2)),
             ("Buy Sàn Dưới", "BUY", b1, round(b1 - min_sl, 2), round(q["peak_n0"], 2), round(q["node_up_n1"], 2)),
@@ -404,28 +446,46 @@ def build_scenarios(paths: np.ndarray, p0: float, sigma_m15: float, m15: dict, h
 
     evaluated = []
     for label, side, entry, sl, tp1, tp2 in specs:
-        stats = evaluate_barrier(paths, side, entry, sl, tp2)
+        stats = evaluate_barrier(paths, side, entry, sl, tp2, cost=0.60)
         evaluated.append((label, side, entry, sl, tp1, tp2, stats))
 
     best_idx = max(range(len(evaluated)), key=lambda i: evaluated[i][6]["eff_ev"])
     blocks = []
+    qc_specs = []
     for idx, (label, side, entry, sl, tp1, tp2, stats) in enumerate(evaluated):
         icon = "🔴" if side == "SELL" else "🟢"
         if stats["ev_usd"] <= 0:
-            tag = "⚠️ EV âm (Bỏ qua)"
+            tag = "⛔ LOẠI (EV âm)"
+        elif stats["ev_usd"] < 1.50:
+            tag = "⚠️ EV thấp (&lt;+1.5$)"
         elif idx == best_idx:
-            tag = "⭐ ƯU TIÊN"
+            tag = "⭐ ƯU TIÊN (Đạt QC)"
         else:
-            tag = "✅ Khả thi"
+            tag = "✅ ĐẠT QC (EV ≥ +1.5$)"
+
+        if stats["ev_usd"] >= 1.50 and qm.get("verdict") != "BLOCKED":
+            qc_specs.append({
+                "label": label,
+                "side": side,
+                "entry": entry,
+                "sl": sl,
+                "tp1": tp1,
+                "tp2": tp2,
+                "invalidation": inv_level,
+                "state": "PENDING",
+                "ev_usd": round(stats["ev_usd"], 2),
+            })
+
+        rr = abs(tp2 - entry) / max(abs(entry - sl), 0.1)
         blocks.append(
             f"{icon} <b>{label}</b> • {tag}\n"
-            f"• Entry: <code>{entry:,.2f}</code> | SL: <code>{sl:,.2f}</code> (-{abs(entry - sl):.1f}$)\n"
-            f"• TP1/TP2: <code>{tp1:,.2f}</code> / <code>{tp2:,.2f}</code>\n"
-            f"• Fill: <code>{stats['fill']:.1f}%</code> | EV: <code>{stats['ev_usd']:+.2f}$</code> | Eff_EV: <code>{stats['eff_ev']:+.2f}$</code>"
+            f"• Entry: <code>{entry:,.2f}</code> | SL: <code>{sl:,.2f}</code> (-{abs(entry - sl):.1f}$ / 0.01 lot)\n"
+            f"• TP1 (50%→BE): <code>{tp1:,.2f}</code> | TP2: <code>{tp2:,.2f}</code> (R:R 1:{rr:.2f})\n"
+            f"• Fill: <code>{stats['fill']:.1f}%</code> | pTP: <code>{stats['p_tp']:.1f}%</code> | EV: <code>{stats['ev_usd']:+.2f}$</code> | Eff_EV: <code>{stats['eff_ev']:+.2f}$</code>"
         )
 
-    body = "<b>KỊCH BẢN ZEUS v2.1 (4h • SL ≥ 2σ)</b>\n" + "\n\n".join(blocks) + f"\n\n{inv_text}"
-    return header, body, is_wait
+    body = "<b>KỊCH BẢN ZEUS v4.0 (0.01 lot • SL ≥ 2σ • Phí 0.6$)</b>\n" + "\n\n".join(blocks) + f"\n\n{inv_text}"
+    return header, body, is_wait, qc_specs
 
 
 def send_telegram(message: str, silent: bool = False):
@@ -477,8 +537,8 @@ def append_daily_backlog(now_dt: datetime, p0: float, htf_gate: str, qm: dict, d
 
 def format_message(now_vn: str, source_label: str, p0: float, sigma_m15: float, vol_ratio: float,
                    w_trend: float, m15: dict, h1: dict, h4: dict, q: dict, paths: np.ndarray,
-                   htf_gate: str, qm: dict) -> tuple[str, bool]:
-    header, plan_body, is_wait = build_scenarios(paths, p0, sigma_m15, m15, h1, h4, q, htf_gate)
+                   htf_gate: str, qm: dict, tracker_updates: list[str], active_setups: list[dict]) -> tuple[str, bool, list[dict]]:
+    header, plan_body, is_wait, qc_specs = build_scenarios(paths, p0, sigma_m15, m15, h1, h4, q, htf_gate, qm)
 
     if qm["verdict"] == "BLOCKED":
         is_wait = True
@@ -493,12 +553,26 @@ def format_message(now_vn: str, source_label: str, p0: float, sigma_m15: float, 
     p1 = paths[:, 60]
     p2 = paths[:, 120]
     p4 = paths[:, 240]
+    mc_mode = "Scattering Student-t ν=4.5" if qm.get("regime") != "BOUND_SIDEWAY" else f"Bound Trend {w_trend*100:.0f}% / OU {(1-w_trend)*100:.0f}%"
+
+    tracker_block = ""
+    if tracker_updates or active_setups:
+        t_lines = ["📋 <b>QUẢN LÝ LỆNH THEO DÕI (0.01 lot)</b>"]
+        for u in tracker_updates:
+            t_lines.append(f"• {u}")
+        for s in active_setups:
+            t_lines.append(
+                f"• [{s['state']}] {s['side']} <code>{s['entry']:,.2f}</code> | SL <code>{s['sl']:,.2f}</code> | TP1/2 <code>{s['tp1']:,.2f}/{s['tp2']:,.2f}</code>"
+            )
+        tracker_block = "\n".join(t_lines) + "\n\n"
 
     msg = (
         f"{header}\n"
         f"🕒 {now_vn} GMT+7 • {source_label}\n"
-        f"💰 <b>Giá:</b> <code>{p0:,.2f}</code> | σM15: <code>{sigma_m15:.2f}$</code> ({vol_ratio:.2f}x)\n\n"
-        f"🔬 <b>ĐỊNH LƯỢNG v3.0 (Self-Improved)</b> • {qm_badge}\n"
+        f"💰 <b>Giá:</b> <code>{p0:,.2f}</code> | σM15: <code>{sigma_m15:.2f}$</code> ({vol_ratio:.2f}x) | Biên ngày: <code>{qm.get('day_range', 0):.1f}$</code>\n\n"
+        f"{tracker_block}"
+        f"🔬 <b>ZEUS v4.0 UNIFIED</b> • {qm_badge}\n"
+        f"• Dual-Hamiltonian: <b>{qm.get('regime', 'BOUND_SIDEWAY')}</b> (R_K=<code>{qm.get('r_kinetic', 0):.2f}</code>)\n"
         f"• q-Kernel (q=1.65): FV <code>{qm['qkernel_fv']:,.2f}</code> | Z <code>{qm['qkernel_z']:+.2f}</code>\n"
         f"• Wavelet Haar: Slope <code>{qm['wavelet_slope']:+.4f}</code> | ER <code>{qm['wavelet_er']:.2f}</code>\n"
         f"• GARCH/EWMA: <code>{qm['vol_ratio']:.2f}x</code> | Heston MR <code>{qm['heston_mr']:+.2f}</code> (ρ <code>{qm['heston_rho']:+.2f}</code>)\n"
@@ -512,12 +586,12 @@ def format_message(now_vn: str, source_label: str, p0: float, sigma_m15: float, 
         f"{m15['icon']} M15 <b>{m15['bias']}</b> | {h1['icon']} H1 <b>{h1['bias']}</b> (ADX {h1['adx']:.1f}) | {h4['icon']} H4 <b>{h4['bias']}</b>\n"
         f"RSI <code>{m15['rsi']:.1f}</code> • Z20 <code>{m15['z20']:+.2f}</code> • ER <code>{m15['er10']:.2f}</code>\n"
         f"EMA10/20/50/200: <code>{m15['ema10']:.1f}/{m15['ema20']:.1f}/{m15['ema50']:.1f}/{m15['ema200']:.1f}</code>\n\n"
-        f"<b>MONTE CARLO</b> <i>(Trend {w_trend*100:.0f}% / OU {(1-w_trend)*100:.0f}%)</i>\n"
+        f"<b>MONTE CARLO v4.0</b> <i>({mc_mode})</i>\n"
         f"1h: <code>{np.mean(p1):,.2f}</code> [{np.percentile(p1,16):,.1f}–{np.percentile(p1,84):,.1f}]\n"
         f"2h: <code>{np.mean(p2):,.2f}</code> [{np.percentile(p2,16):,.1f}–{np.percentile(p2,84):,.1f}]\n"
         f"4h: <code>{np.mean(p4):,.2f}</code> [{np.percentile(p4,16):,.1f}–{np.percentile(p4,84):,.1f}]"
     )
-    return msg, is_wait
+    return msg, is_wait, qc_specs
 
 
 def load_local_test_candles(csv_path: str):
@@ -538,7 +612,7 @@ def wait_until_exact_hour(target_second: int = 2) -> None:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="ZEUS Quant v3.0 XAUUSD Alert")
+    parser = argparse.ArgumentParser(description="ZEUS Quant v4.0 Unified XAUUSD Alert")
     parser.add_argument("--dry-run", action="store_true", help="Print alert message without sending to Telegram")
     parser.add_argument("--csv-test", help="Optional local CSV path for offline verification")
     parser.add_argument("--wait-exact-hour", action="store_true", help="Wait until :00:02 of next hour before fetching & alerting")
@@ -570,25 +644,31 @@ def main():
     q = solve_quantum_well(p0, sigma_1h, m15, h1, h4, pivots)
     qm = evaluate_quantum_state(h1_df)
 
-    # ZEUS v2.1: 65% H1 drift + 35% M15 drift (stops M15 noise from inverting HTF trend)
+    # Update existing tracked setups (PENDING -> FILLED -> TP1_BE -> TP2/SL)
+    existing_setups = load_active_setups()
+    active_setups, tracker_updates = update_active_setups(existing_setups, m15_df, now_vn)
+
     drift_h1 = float(np.clip(h1["ema_spread"] * 0.14, -1.2, 1.2))
     drift_m15 = float(np.clip(m15["ema_spread"] * 0.28, -1.2, 1.2))
     mu_m15 = 0.65 * drift_h1 + 0.35 * drift_m15
     w_trend = float(np.clip(0.35 + (h1["adx"] / 50.0) * 0.52, 0.40, 0.70))
 
-    paths = simulate_paths(p0, q["x0"], sigma_m15, mu_m15, w_trend)
-    msg, is_wait = format_message(
-        now_vn, source_label, p0, sigma_m15, vol_ratio, w_trend, m15, h1, h4, q, paths, htf_gate, qm
+    paths = simulate_paths(p0, q["x0"], sigma_m15, mu_m15, w_trend, regime=qm.get("regime", "BOUND_SIDEWAY"))
+    msg, is_wait, qc_specs = format_message(
+        now_vn, source_label, p0, sigma_m15, vol_ratio, w_trend, m15, h1, h4, q, paths, htf_gate, qm, tracker_updates, active_setups
     )
 
+    # Register new QC-passed setups and persist state
+    updated_setups = register_new_setups(active_setups, qc_specs, max_active=3)
+    save_active_setups(updated_setups)
     backlog_path = append_daily_backlog(now_dt, p0, htf_gate, qm)
 
     if args.dry_run:
         print(msg)
-        print(f"\n[DRY-RUN] Backlog saved to: {backlog_path} | gate={htf_gate} | qm={qm['verdict']} | silent={is_wait}")
+        print(f"\n[DRY-RUN] Backlog={backlog_path} | regime={qm['regime']} (R_K={qm['r_kinetic']}) | qm={qm['verdict']} | qc_new={len(qc_specs)} | active={len(updated_setups)}")
     else:
         send_telegram(msg, silent=is_wait)
-        print(f"Sent ZEUS Quant v3.0 alert successfully! (gate={htf_gate}, qm={qm['verdict']}, silent={is_wait}, backlog={backlog_path})")
+        print(f"Sent ZEUS Quant v4.0 Unified alert! (regime={qm['regime']}, qm={qm['verdict']}, qc_new={len(qc_specs)}, active={len(updated_setups)})")
 
 
 if __name__ == "__main__":
