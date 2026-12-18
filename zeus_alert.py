@@ -169,6 +169,14 @@ def analyze_tf(df: pd.DataFrame) -> dict:
     else:
         bias, icon = "TRUNG LẬP", "⚪"
 
+    # Causal Momentum Velocity (v_t) & Acceleration (a_t) on EMA5
+    ema5 = c.ewm(span=5, adjust=False).mean()
+    v_series = (ema5 - ema5.shift(3)) / 3.0
+    a_series = (v_series - v_series.shift(3)) / 3.0
+    vel = float(v_series.iloc[-1]) if not pd.isna(v_series.iloc[-1]) else 0.0
+    accel = float(a_series.iloc[-1]) if not pd.isna(a_series.iloc[-1]) else 0.0
+    decel = (vel > 0 and accel < 0) or (vel < 0 and accel > 0)
+
     return {
         "price": price,
         "ema10": ema10,
@@ -185,6 +193,9 @@ def analyze_tf(df: pd.DataFrame) -> dict:
         "adx": adx,
         "er10": er10,
         "ema_spread": ema10 - ema20,
+        "vel": vel,
+        "accel": accel,
+        "decel": decel,
         "bias": bias,
         "icon": icon,
         "bull_votes": bull_votes,
@@ -338,10 +349,12 @@ def simulate_paths(
     return paths
 
 
-def evaluate_barrier(paths: np.ndarray, side: str, entry: float, sl: float, tp: float, fill_window: int = 90, cost: float = 0.5) -> dict:
+def evaluate_barrier(paths: np.ndarray, side: str, entry: float, sl: float, tp: float, fill_window: int = 90, cost: float = 0.60) -> dict:
     n_paths = paths.shape[0]
     n_filled = tp_hits = sl_hits = 0
-    time_pnls = []
+    r_tp = abs(tp - entry)
+    r_sl = max(abs(entry - sl), 0.1)
+    pnls = []
 
     for i in range(n_paths):
         path = paths[i]
@@ -356,28 +369,32 @@ def evaluate_barrier(paths: np.ndarray, side: str, entry: float, sl: float, tp: 
         t_sl = sl_idx[0] if len(sl_idx) > 0 else 999999
         if t_tp < t_sl and t_tp < 999999:
             tp_hits += 1
+            pnls.append(r_tp - cost)
         elif t_sl < t_tp and t_sl < 999999:
             sl_hits += 1
+            pnls.append(-r_sl - cost)
         else:
-            time_pnls.append((sub[-1] - entry) if side == "BUY" else (entry - sub[-1]))
+            time_pnl = (sub[-1] - entry) if side == "BUY" else (entry - sub[-1])
+            pnls.append(time_pnl - cost)
 
     fill_ratio = n_filled / n_paths
     if n_filled == 0:
-        return {"fill": 0.0, "p_tp": 0.0, "p_sl": 0.0, "ev_usd": 0.0, "eff_ev": 0.0}
+        return {"fill": 0.0, "p_tp": 0.0, "p_sl": 0.0, "ev_usd": 0.0, "eff_ev": 0.0, "ev_lcb": -99.0, "ev_r": 0.0, "eff_ev_r": 0.0}
 
-    r_tp = abs(tp - entry)
-    r_sl = abs(entry - sl)
-    p_tp = tp_hits / n_filled
-    p_sl = sl_hits / n_filled
-    p_time = len(time_pnls) / n_filled
-    e_time = float(np.mean(time_pnls)) if time_pnls else 0.0
-    ev_usd = p_tp * r_tp - p_sl * r_sl + p_time * e_time - cost
+    arr = np.array(pnls, dtype=np.float64)
+    ev_usd = float(np.mean(arr))
+    se_ev = float(np.std(arr, ddof=1) / math.sqrt(n_filled)) if n_filled > 1 else 0.0
+    ev_lcb = ev_usd - 1.645 * se_ev
+    eff_ev = ev_usd * fill_ratio
     return {
         "fill": fill_ratio * 100,
-        "p_tp": p_tp * 100,
-        "p_sl": p_sl * 100,
+        "p_tp": (tp_hits / n_filled) * 100,
+        "p_sl": (sl_hits / n_filled) * 100,
         "ev_usd": ev_usd,
-        "eff_ev": ev_usd * fill_ratio,
+        "eff_ev": eff_ev,
+        "ev_lcb": ev_lcb,
+        "ev_r": ev_usd / r_sl,
+        "eff_ev_r": eff_ev / r_sl,
     }
 
 
@@ -451,6 +468,18 @@ def build_scenarios(
         )
         return header, body, is_wait, []
 
+    # Execution Router: lock out Near/Market chase when |Z20| >= 1.5 or Momentum Decelerating (v*a < 0)
+    pullback_only = abs(m15["z20"]) >= 1.5 or m15["decel"]
+    router_note = ""
+    if pullback_only:
+        candidates = [c for c in candidates if not c[0].startswith("Near")]
+        reasons = []
+        if abs(m15["z20"]) >= 1.5:
+            reasons.append(f"|Z20|={abs(m15['z20']):.2f}≥1.5")
+        if m15["decel"]:
+            reasons.append("Đà giảm tốc (v·a<0)")
+        router_note = f"⚠️ <b>Khóa đuổi giá ({', '.join(reasons)}) → Chỉ chờ Pullback Limit</b>"
+
     # Deduplicate and evaluate all candidates on the SINGLE fixed (sl_star, tp_star)
     evaluated = []
     seen = set()
@@ -462,30 +491,37 @@ def build_scenarios(
         reward = abs(tp_star - entry)
         if risk < 2.5 or reward < 2.5:
             continue
+        rr_net = (reward - 0.60) / (risk + 0.60)
         stats = evaluate_barrier(paths, side, entry, sl_star, tp_star, cost=0.60)
-        evaluated.append((label, entry, risk, reward / risk, stats))
+        passed = (rr_net >= 1.30) and (stats["eff_ev_r"] >= 0.10) and (stats["ev_lcb"] > 0.0)
+        evaluated.append((label, entry, risk, rr_net, stats, passed))
 
     if not evaluated:
         return header, "⚠️ Không tìm thấy điểm vào hợp lệ trên mốc SL* cố định.", True, []
 
-    best_idx = max(range(len(evaluated)), key=lambda i: evaluated[i][4]["eff_ev"])
-    best_label, best_entry, best_risk, best_rr, best_stats = evaluated[best_idx]
+    valid_indices = [i for i, item in enumerate(evaluated) if item[5]]
+    best_idx = max(valid_indices, key=lambda i: evaluated[i][4]["eff_ev_r"]) if valid_indices else max(
+        range(len(evaluated)), key=lambda i: evaluated[i][4]["eff_ev_r"]
+    )
+    best_label, best_entry, best_risk, best_rr, best_stats, best_passed = evaluated[best_idx]
 
     lines = [
-        f"<b>TỐI ƯU 1 LỆNH DUY NHẤT (ZEUS v4.1 • 0.01 lot • Phí 0.6$)</b>",
+        f"<b>TỐI ƯU 1 LỆNH DUY NHẤT (ZEUS v4.2 • 0.01 lot • Phí 0.6$)</b>",
         f"🔒 <b>SL* cố định (Lượng tử):</b> <code>{sl_star:,.2f}</code> | 🎯 <b>TP* cố định:</b> <code>{tp_star:,.2f}</code>",
-        "",
     ]
+    if router_note:
+        lines.append(router_note)
+    lines.append("")
 
-    for idx, (label, entry, risk, rr, st) in enumerate(evaluated):
-        mark = "⭐" if (idx == best_idx and st["ev_usd"] >= 1.50) else ("✅" if st["ev_usd"] >= 1.50 else "⛔")
+    for idx, (label, entry, risk, rr_net, st, passed) in enumerate(evaluated):
+        mark = "⭐" if (idx == best_idx and passed) else ("✅" if passed else "⛔")
         lines.append(
-            f"{mark} <b>{label}</b> <code>{entry:,.2f}</code> • Risk <code>{risk:.1f}$</code> | R:R <code>1:{rr:.2f}</code> | "
-            f"Fill <code>{st['fill']:.0f}%</code> | pTP <code>{st['p_tp']:.0f}%</code> | EV <code>{st['ev_usd']:+.2f}$</code>"
+            f"{mark} <b>{label}</b> <code>{entry:,.2f}</code> • Risk <code>{risk:.1f}$</code> | R:R <code>{rr_net:.2f}</code> | "
+            f"Fill <code>{st['fill']:.0f}%</code> | EV_eff <code>{st['eff_ev_r']:+.2f}R</code> | LCB <code>{st['ev_lcb']:+.2f}$</code>"
         )
 
     qc_specs = []
-    if best_stats["ev_usd"] >= 1.50 and qm.get("verdict") != "BLOCKED":
+    if best_passed and qm.get("verdict") != "BLOCKED":
         tp1_be = round(best_entry + 0.55 * (tp_star - best_entry), 2)
         lines.append(
             f"\n🏆 <b>CHỌN 1 LỆNH TỐI ƯU (E*):</b> {side} <code>{best_entry:,.2f}</code> | "
@@ -504,7 +540,7 @@ def build_scenarios(
         })
     else:
         is_wait = True
-        lines.append("\n⛔ <b>KHÔNG VÀO LỆNH:</b> Không có điểm E* nào đạt chuẩn QC (<code>EV ≥ +1.50$</code>).")
+        lines.append("\n⛔ <b>WAIT / KHÔNG VÀO LỆNH:</b> Chưa đạt đủ 3 cửa (<code>R:R≥1.30</code>, <code>EV_eff≥+0.10R</code>, <code>EV_LCB&gt;0</code>).")
 
     lines.append(f"\n{inv_text}")
     return header, "\n".join(lines), is_wait, qc_specs
