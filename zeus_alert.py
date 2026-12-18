@@ -297,7 +297,7 @@ def simulate_paths(
       - SCATTERING_BULL / SCATTERING_BEAR (R_K >= 1.0): Free propagating wavepacket (no fake OU rubber-band).
     """
     rng = np.random.default_rng(42)
-    n_paths = 25000
+    n_paths = 30000
     t_mins = 240
     dt_bar = 1.0 / 15.0
     theta_ou = 0.18
@@ -382,110 +382,132 @@ def evaluate_barrier(paths: np.ndarray, side: str, entry: float, sl: float, tp: 
 
 
 def build_scenarios(
-    paths: np.ndarray, p0: float, sigma_m15: float, m15: dict, h1: dict, h4: dict, q: dict, htf_gate: str, qm: dict
+    paths: np.ndarray, p0: float, sigma_m15: float, m15: dict, h1: dict, h4: dict, q: dict, htf_gate: str, qm: dict, pivots: dict
 ) -> tuple[str, str, bool, list[dict]]:
-    # ZEUS v4.0: Minimum SL = 2.0 * sigma_M15 (anti-noise-tunneling), unit = 0.01 lot (1 oz)
-    min_sl = max(7.5, round(sigma_m15 * 2.0, 1))
-    specs = []
-    inv_level = p0
-
-    # Dual-Hamiltonian Regime overrides HTF Gate when R_K >= 1.0
+    """
+    ZEUS Quant v4.1 — Single Fixed Quantum SL* (x_SL*) + Single Fixed Target (x_TP*)
+    No DCA / no sliding SL. Optimizes 1 single entry E* along the curve between p0 and x_SL*.
+    """
     effective_gate = htf_gate
     if qm.get("regime") == "SCATTERING_BULL":
         effective_gate = "LONG_ONLY"
     elif qm.get("regime") == "SCATTERING_BEAR":
         effective_gate = "SHORT_ONLY"
 
+    anti_tunnel_buf = max(1.5, round(0.30 * sigma_m15, 2))
+    min_struct_dist = max(8.0, round(2.0 * sigma_m15, 2))
+    e_p4 = float(np.mean(paths[:, 240]))
+
     if effective_gate == "LONG_ONLY":
+        side = "BUY"
         header = f"🟢 <b>LONG ONLY ({qm.get('regime', 'HTF')}) — XAUUSD</b>"
         is_wait = False
-        e_near = round(min(p0 - sigma_m15 * 0.35, h1["hull9"]), 2)
-        e_core = round(min(e_near - 1.5, max(m15["ema10"], m15["kijun"])), 2)
-        e_deep = round(min(e_core - max(2.5, sigma_m15 * 0.50), h1["ema20"] if h1["ema20"] < e_core else m15["ema20"]), 2)
-        inv_level = round(e_deep - 3.5, 2)
-        for label, entry in [
-            ("Buy Near (H1 Hull9)", e_near),
-            ("Buy Core (M15 EMA10/Kijun)", e_core),
-            ("Buy Deep (M15/H1 EMA20)", e_deep),
-        ]:
-            sl = round(entry - min_sl, 2)
-            tp1 = round(entry + min_sl * 1.3, 2)
-            tp2 = round(entry + min_sl * 2.0, 2)
-            specs.append((label, "BUY", entry, sl, tp1, tp2))
-        inv_text = f"⛔ <b>Khóa Sell ngược pha!</b> Hủy toàn bộ Buy nếu M15 đóng &lt; <code>{inv_level:,.2f}</code>"
+        # Fixed Quantum Structural SL* below M15/H1 EMA20 & WKB dn_wall
+        struct_dn = min(m15["ema20"], h1["ema20"], q["dn_wall"])
+        sl_star = round(min(struct_dn - anti_tunnel_buf, p0 - min_struct_dist), 2)
+        tp_star = round(max(pivots["R1"], e_p4, p0 + min_struct_dist * 1.35), 2)
+        span = max(p0 - sl_star, 4.0)
+        candidates = [
+            ("Near (0.20)", round(p0 - 0.20 * span, 2)),
+            ("H1 Hull9", round(min(max(h1["hull9"], sl_star + 3.0), p0 - 0.5), 2)),
+            ("Balanced (0.50)", round(p0 - 0.50 * span, 2)),
+            ("Deep (0.70)", round(p0 - 0.70 * span, 2)),
+        ]
+        inv_text = f"⛔ <b>Khóa Sell ngược pha!</b> Hủy toàn bộ Buy nếu M15 đóng &lt; <code>{sl_star:,.2f}</code>"
 
     elif effective_gate == "SHORT_ONLY":
+        side = "SELL"
         header = f"🔴 <b>SHORT ONLY ({qm.get('regime', 'HTF')}) — XAUUSD</b>"
         is_wait = False
-        e_near = round(max(p0 + sigma_m15 * 0.35, h1["hull9"]), 2)
-        e_core = round(max(e_near + 1.5, min(m15["ema10"], m15["kijun"])), 2)
-        e_deep = round(max(e_core + max(2.5, sigma_m15 * 0.50), h1["ema20"] if h1["ema20"] > e_core else m15["ema20"]), 2)
-        inv_level = round(e_deep + 3.5, 2)
-        for label, entry in [
-            ("Sell Near (H1 Hull9)", e_near),
-            ("Sell Core (M15 EMA10/Kijun)", e_core),
-            ("Sell Deep (M15/H1 EMA20)", e_deep),
-        ]:
-            sl = round(entry + min_sl, 2)
-            tp1 = round(entry - min_sl * 1.3, 2)
-            tp2 = round(entry - min_sl * 2.0, 2)
-            specs.append((label, "SELL", entry, sl, tp1, tp2))
-        inv_text = f"⛔ <b>Khóa Buy ngược pha!</b> Hủy toàn bộ Sell nếu M15 đóng &gt; <code>{inv_level:,.2f}</code>"
+        # Fixed Quantum Structural SL* above M15/H1 EMA20 & WKB up_wall
+        struct_up = max(m15["ema20"], h1["ema20"], q["up_wall"])
+        sl_star = round(max(struct_up + anti_tunnel_buf, p0 + min_struct_dist), 2)
+        tp_star = round(min(pivots["S1"], e_p4, p0 - min_struct_dist * 1.35), 2)
+        span = max(sl_star - p0, 4.0)
+        candidates = [
+            ("Near (0.20)", round(p0 + 0.20 * span, 2)),
+            ("H1 Hull9", round(max(min(h1["hull9"], sl_star - 3.0), p0 + 0.5), 2)),
+            ("Balanced (0.50)", round(p0 + 0.50 * span, 2)),
+            ("Deep (0.70)", round(p0 + 0.70 * span, 2)),
+        ]
+        inv_text = f"⛔ <b>Khóa Buy ngược pha!</b> Hủy toàn bộ Sell nếu M15 đóng &gt; <code>{sl_star:,.2f}</code>"
 
     else:
+        # BOUND_SIDEWAY: evaluate both boundary edges with fixed WKB anti-tunneling SL
         header = "⚪ <b>BOUND SIDEWAY / CANH BIÊN — XAUUSD</b>"
         is_wait = True
         s1 = round(max(p0 + sigma_m15 * 1.0, q["up_wall"]), 2)
         b1 = round(min(p0 - sigma_m15 * 1.0, q["dn_wall"]), 2)
-        inv_level = round(s1 + 3.5, 2)
-        specs = [
-            ("Sell Rào Trên", "SELL", s1, round(s1 + min_sl, 2), round(q["peak_n0"], 2), round(q["node_dn_n1"], 2)),
-            ("Buy Sàn Dưới", "BUY", b1, round(b1 - min_sl, 2), round(q["peak_n0"], 2), round(q["node_up_n1"], 2)),
-        ]
-        inv_text = f"📌 <b>Biên giếng lượng tử:</b> <code>{b1:,.2f}</code> – <code>{s1:,.2f}</code>"
+        sl_s = round(max(s1 + min_struct_dist, q["sl_up_anti"]), 2)
+        sl_b = round(min(b1 - min_struct_dist, q["sl_dn_anti"]), 2)
+        tp_mid = round(q["peak_n0"], 2)
+        st_s = evaluate_barrier(paths, "SELL", s1, sl_s, tp_mid, cost=0.60)
+        st_b = evaluate_barrier(paths, "BUY", b1, sl_b, tp_mid, cost=0.60)
+        body = (
+            "<b>KỊCH BẢN BOUND SIDEWAY (0.01 lot • SL Lượng tử cố định)</b>\n"
+            f"🔴 Sell Rào Trên <code>{s1:,.2f}</code> | SL* <code>{sl_s:,.2f}</code> | TP* <code>{tp_mid:,.2f}</code> | EV <code>{st_s['ev_usd']:+.2f}$</code>\n"
+            f"🟢 Buy Sàn Dưới <code>{b1:,.2f}</code> | SL* <code>{sl_b:,.2f}</code> | TP* <code>{tp_mid:,.2f}</code> | EV <code>{st_b['ev_usd']:+.2f}$</code>\n\n"
+            f"📌 <b>Biên giếng lượng tử:</b> <code>{b1:,.2f}</code> – <code>{s1:,.2f}</code>"
+        )
+        return header, body, is_wait, []
 
+    # Deduplicate and evaluate all candidates on the SINGLE fixed (sl_star, tp_star)
     evaluated = []
-    for label, side, entry, sl, tp1, tp2 in specs:
-        stats = evaluate_barrier(paths, side, entry, sl, tp2, cost=0.60)
-        evaluated.append((label, side, entry, sl, tp1, tp2, stats))
+    seen = set()
+    for label, entry in candidates:
+        if entry in seen:
+            continue
+        seen.add(entry)
+        risk = abs(entry - sl_star)
+        reward = abs(tp_star - entry)
+        if risk < 2.5 or reward < 2.5:
+            continue
+        stats = evaluate_barrier(paths, side, entry, sl_star, tp_star, cost=0.60)
+        evaluated.append((label, entry, risk, reward / risk, stats))
 
-    best_idx = max(range(len(evaluated)), key=lambda i: evaluated[i][6]["eff_ev"])
-    blocks = []
-    qc_specs = []
-    for idx, (label, side, entry, sl, tp1, tp2, stats) in enumerate(evaluated):
-        icon = "🔴" if side == "SELL" else "🟢"
-        if stats["ev_usd"] <= 0:
-            tag = "⛔ LOẠI (EV âm)"
-        elif stats["ev_usd"] < 1.50:
-            tag = "⚠️ EV thấp (&lt;+1.5$)"
-        elif idx == best_idx:
-            tag = "⭐ ƯU TIÊN (Đạt QC)"
-        else:
-            tag = "✅ ĐẠT QC (EV ≥ +1.5$)"
+    if not evaluated:
+        return header, "⚠️ Không tìm thấy điểm vào hợp lệ trên mốc SL* cố định.", True, []
 
-        if stats["ev_usd"] >= 1.50 and qm.get("verdict") != "BLOCKED":
-            qc_specs.append({
-                "label": label,
-                "side": side,
-                "entry": entry,
-                "sl": sl,
-                "tp1": tp1,
-                "tp2": tp2,
-                "invalidation": inv_level,
-                "state": "PENDING",
-                "ev_usd": round(stats["ev_usd"], 2),
-            })
+    best_idx = max(range(len(evaluated)), key=lambda i: evaluated[i][4]["eff_ev"])
+    best_label, best_entry, best_risk, best_rr, best_stats = evaluated[best_idx]
 
-        rr = abs(tp2 - entry) / max(abs(entry - sl), 0.1)
-        blocks.append(
-            f"{icon} <b>{label}</b> • {tag}\n"
-            f"• Entry: <code>{entry:,.2f}</code> | SL: <code>{sl:,.2f}</code> (-{abs(entry - sl):.1f}$ / 0.01 lot)\n"
-            f"• TP1 (50%→BE): <code>{tp1:,.2f}</code> | TP2: <code>{tp2:,.2f}</code> (R:R 1:{rr:.2f})\n"
-            f"• Fill: <code>{stats['fill']:.1f}%</code> | pTP: <code>{stats['p_tp']:.1f}%</code> | EV: <code>{stats['ev_usd']:+.2f}$</code> | Eff_EV: <code>{stats['eff_ev']:+.2f}$</code>"
+    lines = [
+        f"<b>TỐI ƯU 1 LỆNH DUY NHẤT (ZEUS v4.1 • 0.01 lot • Phí 0.6$)</b>",
+        f"🔒 <b>SL* cố định (Lượng tử):</b> <code>{sl_star:,.2f}</code> | 🎯 <b>TP* cố định:</b> <code>{tp_star:,.2f}</code>",
+        "",
+    ]
+
+    for idx, (label, entry, risk, rr, st) in enumerate(evaluated):
+        mark = "⭐" if (idx == best_idx and st["ev_usd"] >= 1.50) else ("✅" if st["ev_usd"] >= 1.50 else "⛔")
+        lines.append(
+            f"{mark} <b>{label}</b> <code>{entry:,.2f}</code> • Risk <code>{risk:.1f}$</code> | R:R <code>1:{rr:.2f}</code> | "
+            f"Fill <code>{st['fill']:.0f}%</code> | pTP <code>{st['p_tp']:.0f}%</code> | EV <code>{st['ev_usd']:+.2f}$</code>"
         )
 
-    body = "<b>KỊCH BẢN ZEUS v4.0 (0.01 lot • SL ≥ 2σ • Phí 0.6$)</b>\n" + "\n\n".join(blocks) + f"\n\n{inv_text}"
-    return header, body, is_wait, qc_specs
+    qc_specs = []
+    if best_stats["ev_usd"] >= 1.50 and qm.get("verdict") != "BLOCKED":
+        tp1_be = round(best_entry + 0.55 * (tp_star - best_entry), 2)
+        lines.append(
+            f"\n🏆 <b>CHỌN 1 LỆNH TỐI ƯU (E*):</b> {side} <code>{best_entry:,.2f}</code> | "
+            f"SL* <code>{sl_star:,.2f}</code> (-{best_risk:.1f}$) | TP1 (50%→BE) <code>{tp1_be:,.2f}</code> | TP* <code>{tp_star:,.2f}</code>"
+        )
+        qc_specs.append({
+            "label": f"{side} E* ({best_label})",
+            "side": side,
+            "entry": best_entry,
+            "sl": sl_star,
+            "tp1": tp1_be,
+            "tp2": tp_star,
+            "invalidation": sl_star,
+            "state": "PENDING",
+            "ev_usd": round(best_stats["ev_usd"], 2),
+        })
+    else:
+        is_wait = True
+        lines.append("\n⛔ <b>KHÔNG VÀO LỆNH:</b> Không có điểm E* nào đạt chuẩn QC (<code>EV ≥ +1.50$</code>).")
+
+    lines.append(f"\n{inv_text}")
+    return header, "\n".join(lines), is_wait, qc_specs
 
 
 def send_telegram(message: str, silent: bool = False):
@@ -537,8 +559,8 @@ def append_daily_backlog(now_dt: datetime, p0: float, htf_gate: str, qm: dict, d
 
 def format_message(now_vn: str, source_label: str, p0: float, sigma_m15: float, vol_ratio: float,
                    w_trend: float, m15: dict, h1: dict, h4: dict, q: dict, paths: np.ndarray,
-                   htf_gate: str, qm: dict, tracker_updates: list[str], active_setups: list[dict]) -> tuple[str, bool, list[dict]]:
-    header, plan_body, is_wait, qc_specs = build_scenarios(paths, p0, sigma_m15, m15, h1, h4, q, htf_gate, qm)
+                   htf_gate: str, qm: dict, pivots: dict, tracker_updates: list[str], active_setups: list[dict]) -> tuple[str, bool, list[dict]]:
+    header, plan_body, is_wait, qc_specs = build_scenarios(paths, p0, sigma_m15, m15, h1, h4, q, htf_gate, qm, pivots)
 
     if qm["verdict"] == "BLOCKED":
         is_wait = True
@@ -663,11 +685,11 @@ def main():
 
     paths = simulate_paths(p0, q["x0"], sigma_m15, mu_m15, w_trend, regime=qm.get("regime", "BOUND_SIDEWAY"))
     msg, is_wait, qc_specs = format_message(
-        now_vn, source_label, p0, sigma_m15, vol_ratio, w_trend, m15, h1, h4, q, paths, htf_gate, qm, tracker_updates, active_setups
+        now_vn, source_label, p0, sigma_m15, vol_ratio, w_trend, m15, h1, h4, q, paths, htf_gate, qm, pivots, tracker_updates, active_setups
     )
 
-    # Register new QC-passed setups and persist state
-    updated_setups = register_new_setups(active_setups, qc_specs, max_active=3)
+    # Register SINGLE optimal QC-passed setup (no DCA)
+    updated_setups = register_new_setups(active_setups, qc_specs, max_active=1)
     save_active_setups(updated_setups)
     backlog_path = append_daily_backlog(now_dt, p0, htf_gate, qm)
 
