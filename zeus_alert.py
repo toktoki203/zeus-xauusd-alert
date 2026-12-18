@@ -477,7 +477,7 @@ def build_scenarios(
         if abs(m15["z20"]) >= 1.5:
             reasons.append(f"|Z20|={abs(m15['z20']):.2f}≥1.5")
         if m15["decel"]:
-            reasons.append("Đà giảm tốc (v·a<0)")
+            reasons.append("Đà giảm tốc (v·a&lt;0)")
         router_note = f"⚠️ <b>Khóa đuổi giá ({', '.join(reasons)}) → Chỉ chờ Pullback Limit</b>"
 
     # Deduplicate and evaluate all candidates on the SINGLE fixed (sl_star, tp_star)
