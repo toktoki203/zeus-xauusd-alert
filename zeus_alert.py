@@ -154,7 +154,6 @@ def analyze_tf(df: pd.DataFrame) -> dict:
     sum_changes = float(c.diff().abs().iloc[-10:].sum())
     er10 = net_change / sum_changes if sum_changes > 0 else 0.0
 
-    # 7-indicator MA vote (closer to TradingView MAs summary)
     ma_list = [hull9, ema10, ema20, sma20, ema50, ema200, kijun]
     bull_votes = sum(price > ma for ma in ma_list)
     if bull_votes >= 5:
@@ -192,49 +191,54 @@ def parkinson_vol(df: pd.DataFrame, window: int) -> float:
     return float(math.sqrt(max(var, 0.0)) * df["close"].iloc[-1])
 
 
+def get_htf_gate(h1: dict, h4: dict) -> str:
+    """ZEUS Quant v2.1 HTF Gate: block counter-trend signals when H1 trend is active."""
+    if h1["bias"] == "MUA" and h1["adx"] >= 22.0 and h1["macd"] > 0:
+        return "LONG_ONLY"
+    if h1["bias"] == "BÁN" and h1["adx"] >= 22.0 and h1["macd"] < 0:
+        return "SHORT_ONLY"
+    if h1["bias"] == "MUA" and h4["bias"] == "MUA":
+        return "LONG_ONLY"
+    if h1["bias"] == "BÁN" and h4["bias"] == "BÁN":
+        return "SHORT_ONLY"
+    return "NEUTRAL"
+
+
 def solve_quantum_well(p0: float, sigma_1h: float, m15: dict, h1: dict, h4: dict, pivots: dict) -> dict:
     """Solve 1D Time-Independent Schrodinger Equation + WKB Tunneling (pure NumPy)."""
     eq_levels = [
-        m15["ema10"], m15["ema20"], m15["ema50"], m15["ema200"],
-        h1["ema10"], h1["ema20"], h1["ema50"], h1["sma20"],
+        m15["ema10"], m15["ema20"], m15["ema50"], m15["kijun"],
+        h1["ema10"], h1["ema20"], h1["ema50"], h1["ema200"],
     ]
     x0 = float(np.median(eq_levels))
 
-    # Build grid +/- 4.2 sigma_1h around x0 (241 points -> ~3ms with numpy.linalg.eigh)
-    half_span = max(30.0, 4.2 * sigma_1h)
+    half_span = max(32.0, 4.2 * sigma_1h)
     x = np.linspace(x0 - half_span, x0 + half_span, 241)
     dx = float(x[1] - x[0])
 
-    # Directional potential tilt from MTF bias + MACD
-    score = (m15["bull_votes"] - 3.5) + (h1["bull_votes"] - 3.5) + (h4["bull_votes"] - 3.5)
-    tilt = float(np.clip(-0.015 * score, -0.08, 0.08))  # positive tilt favors lower x (bearish)
+    # HTF-weighted potential tilt (H1+H4 carry 70% weight)
+    score = 0.30 * (m15["bull_votes"] - 3.5) + 0.45 * (h1["bull_votes"] - 3.5) + 0.25 * (h4["bull_votes"] - 3.5)
+    tilt = float(np.clip(-0.025 * score, -0.08, 0.08))
 
-    # Identify nearest structural upper and lower barriers
     up_candidates = [v for v in [m15["kijun"], h4["kijun"], h4["ema20"], pivots["R1"], x0 + 1.1 * sigma_1h] if v > p0 + 1.5]
-    dn_candidates = [v for v in [pivots["S1"], h1["kijun"], pivots["P"], x0 - 1.3 * sigma_1h] if v < p0 - 1.5]
+    dn_candidates = [v for v in [pivots["S1"], h1["kijun"], pivots["P"], h1["ema200"], x0 - 1.3 * sigma_1h] if v < p0 - 1.5]
     up_wall = float(min(up_candidates)) if up_candidates else p0 + 1.0 * sigma_1h
     dn_wall = float(max(dn_candidates)) if dn_candidates else p0 - 1.2 * sigma_1h
 
     V_harmonic = 0.5 * ((x - x0) / sigma_1h) ** 2
     V_tilt = tilt * (x - x0) / sigma_1h
     V_up = 1.25 * np.exp(-0.5 * ((x - up_wall) / max(2.0, 0.28 * sigma_1h)) ** 2)
-    V_dn = 1.15 * np.exp(-0.5 * ((x - dn_wall) / max(2.2, 0.30 * sigma_1h)) ** 2)
+    V_dn = 1.20 * np.exp(-0.5 * ((x - dn_wall) / max(2.2, 0.30 * sigma_1h)) ** 2)
     V = V_harmonic + V_tilt + V_up + V_dn
 
-    # Tridiagonal Hamiltonian matrix
     t_hop = 0.5 * ((sigma_1h / dx) ** 2)
     H = np.diag(2.0 * t_hop + V) + np.diag(-t_hop * np.ones(len(x) - 1), 1) + np.diag(-t_hop * np.ones(len(x) - 1), -1)
     eigvals, eigvecs = np.linalg.eigh(H)
 
     e4 = eigvals[:4]
-    probs = []
-    for n in range(4):
-        psi = eigvecs[:, n]
-        p = (psi ** 2) / (np.sum(psi ** 2) * dx)
-        probs.append(p)
+    probs = [(eigvecs[:, n] ** 2) / (np.sum(eigvecs[:, n] ** 2) * dx) for n in range(4)]
 
-    # Boltzmann weights calibrated by ADX
-    t_eff = float(np.clip(m15["adx"] / 19.0, 0.65, 1.45))
+    t_eff = float(np.clip(h1["adx"] / 20.0, 0.70, 1.45))
     weights = np.exp(-(e4 - e4[0]) / t_eff)
     weights /= np.sum(weights)
 
@@ -244,10 +248,8 @@ def solve_quantum_well(p0: float, sigma_1h: float, m15: dict, h1: dict, h4: dict
     e_eff = float(np.sum(weights * e4))
 
     peak_n0 = float(x[np.argmax(probs[0])])
-    mask_dn = x < x0
-    mask_up = x > x0
-    node_dn_n1 = float(x[mask_dn][np.argmax(probs[1][mask_dn])])
-    node_up_n1 = float(x[mask_up][np.argmax(probs[1][mask_up])])
+    node_dn_n1 = float(x[x < x0][np.argmax(probs[1][x < x0])])
+    node_up_n1 = float(x[x > x0][np.argmax(probs[1][x > x0])])
 
     def wkb(start_x: float, end_x: float):
         m = (x >= min(start_x, end_x)) & (x <= max(start_x, end_x))
@@ -275,8 +277,8 @@ def solve_quantum_well(p0: float, sigma_1h: float, m15: dict, h1: dict, h4: dict
         "r_dn": r_dn,
         "up_wall": up_wall,
         "dn_wall": dn_wall,
-        "sl_up_anti": round(max(node_up_n1, up_wall) + 1.5, 2),
-        "sl_dn_anti": round(min(node_dn_n1, dn_wall) - 1.5, 2),
+        "sl_up_anti": round(max(node_up_n1, up_wall) + 1.8, 2),
+        "sl_dn_anti": round(min(node_dn_n1, dn_wall) - 1.8, 2),
     }
 
 
@@ -345,65 +347,58 @@ def evaluate_barrier(paths: np.ndarray, side: str, entry: float, sl: float, tp: 
     }
 
 
-def build_scenarios(paths: np.ndarray, p0: float, sigma_m15: float, m15: dict, h1: dict, h4: dict, q: dict) -> tuple[str, str, bool]:
-    biases = [m15["bias"], h1["bias"], h4["bias"]]
-    sell_count = biases.count("BÁN")
-    buy_count = biases.count("MUA")
-
-    min_sl = max(6.0, round(sigma_m15 * 1.45, 1))
+def build_scenarios(paths: np.ndarray, p0: float, sigma_m15: float, m15: dict, h1: dict, h4: dict, q: dict, htf_gate: str) -> tuple[str, str, bool]:
+    # ZEUS v2.1: Minimum SL = 2.0 * sigma_M15 (anti-noise-tunneling)
+    min_sl = max(7.5, round(sigma_m15 * 2.0, 1))
     specs = []
 
-    if sell_count >= 2:
-        header = "🔴 <b>SELL BIAS — XAUUSD</b>"
+    if htf_gate == "LONG_ONLY":
+        header = "🟢 <b>LONG ONLY (HTF Gate H1/H4) — XAUUSD</b>"
         is_wait = False
-        e_fast = round(max(p0 + sigma_m15 * 0.55, m15["ema20"]), 2)
-        e_core = round(max(e_fast + 2.0, min(q["up_wall"], p0 + sigma_m15 * 1.35)), 2)
-        e_deep = round(max(e_core + 2.5, q["up_wall"]), 2)
+        e_core = round(min(p0 - sigma_m15 * 0.85, max(m15["ema10"], m15["kijun"])), 2)
+        e_deep = round(min(e_core - 2.5, h1["ema200"] if h1["ema200"] < e_core else m15["ema20"]), 2)
+        e_ext = round(e_deep - max(3.0, sigma_m15 * 0.75), 2)
         for label, entry in [
-            ("Sell Retest (Nhanh)", e_fast),
-            ("Sell Core (Cân bằng)", e_core),
-            ("Sell Deep (Sát Rào)", e_deep),
+            ("Buy Core (EMA10/Kijun)", e_core),
+            ("Buy Deep (H1 Support)", e_deep),
+            ("Buy Sweep (Cực trị)", e_ext),
         ]:
-            sl = round(max(q["sl_up_anti"], entry + min_sl), 2)
-            tp1 = round(min(q["peak_n0"], entry - (sl - entry) * 0.9), 2)
-            tp2 = round(min(q["node_dn_n1"], entry - (sl - entry) * 1.6), 2)
-            specs.append((label, "SELL", entry, sl, tp1, tp2))
-        inv_text = f"⛔ <b>Hủy view giảm:</b> M15 đóng &gt; <code>{q['up_wall'] + 1.0:,.2f}</code>"
-
-    elif buy_count >= 2:
-        header = "🟢 <b>BUY BIAS — XAUUSD</b>"
-        is_wait = False
-        e_fast = round(min(p0 - sigma_m15 * 0.55, m15["ema20"]), 2)
-        e_core = round(min(e_fast - 2.0, max(q["dn_wall"], p0 - sigma_m15 * 1.35)), 2)
-        e_deep = round(min(e_core - 2.5, q["dn_wall"]), 2)
-        for label, entry in [
-            ("Buy Retest (Nhanh)", e_fast),
-            ("Buy Core (Cân bằng)", e_core),
-            ("Buy Deep (Sát Sàn)", e_deep),
-        ]:
-            sl = round(min(q["sl_dn_anti"], entry - min_sl), 2)
-            tp1 = round(max(q["peak_n0"], entry + (entry - sl) * 0.9), 2)
-            tp2 = round(max(q["node_up_n1"], entry + (entry - sl) * 1.6), 2)
+            sl = round(entry - min_sl, 2)
+            tp1 = round(entry + min_sl * 1.3, 2)
+            tp2 = round(entry + min_sl * 2.0, 2)
             specs.append((label, "BUY", entry, sl, tp1, tp2))
-        inv_text = f"⛔ <b>Hủy view tăng:</b> M15 đóng &lt; <code>{q['dn_wall'] - 1.0:,.2f}</code>"
+        inv_text = f"⛔ <b>Khóa Sell ngược H1!</b> Chỉ hủy Buy nếu M15 đóng &lt; <code>{e_deep - 3.5:,.2f}</code>"
+
+    elif htf_gate == "SHORT_ONLY":
+        header = "🔴 <b>SHORT ONLY (HTF Gate H1/H4) — XAUUSD</b>"
+        is_wait = False
+        e_core = round(max(p0 + sigma_m15 * 0.85, min(m15["ema10"], m15["kijun"])), 2)
+        e_deep = round(max(e_core + 2.5, h1["ema200"] if h1["ema200"] > e_core else m15["ema20"]), 2)
+        e_ext = round(e_deep + max(3.0, sigma_m15 * 0.75), 2)
+        for label, entry in [
+            ("Sell Core (EMA10/Kijun)", e_core),
+            ("Sell Deep (H1 Resistance)", e_deep),
+            ("Sell Sweep (Cực trị)", e_ext),
+        ]:
+            sl = round(entry + min_sl, 2)
+            tp1 = round(entry - min_sl * 1.3, 2)
+            tp2 = round(entry - min_sl * 2.0, 2)
+            specs.append((label, "SELL", entry, sl, tp1, tp2))
+        inv_text = f"⛔ <b>Khóa Buy ngược H1!</b> Chỉ hủy Sell nếu M15 đóng &gt; <code>{e_deep + 3.5:,.2f}</code>"
 
     else:
-        header = "⚪ <b>SIDEWAY / GIAM GIẾNG — XAUUSD</b>"
+        header = "⚪ <b>SIDEWAY / CANH BIÊN — XAUUSD</b>"
         is_wait = True
-        s1 = round(max(p0 + sigma_m15 * 0.85, q["up_wall"] - 1.5), 2)
-        s2 = round(max(s1 + 2.5, q["node_up_n1"] - 1.0), 2)
-        b1 = round(min(p0 - sigma_m15 * 0.85, q["node_dn_n1"]), 2)
+        s1 = round(max(p0 + sigma_m15 * 1.0, q["up_wall"]), 2)
+        b1 = round(min(p0 - sigma_m15 * 1.0, q["dn_wall"]), 2)
         specs = [
-            ("Sell Rào Trên", "SELL", s1, round(max(q["sl_up_anti"], s1 + min_sl), 2), round(q["peak_n0"], 2), round(q["node_dn_n1"], 2)),
-            ("Sell Quét Nút n=1", "SELL", s2, round(s2 + min_sl, 2), round(q["e_x"], 2), round(q["node_dn_n1"], 2)),
-            ("Buy Phản Xạ Nút Dưới", "BUY", b1, round(min(q["sl_dn_anti"], b1 - min_sl), 2), round(q["e_x"], 2), round(q["up_wall"], 2)),
+            ("Sell Rào Trên", "SELL", s1, round(s1 + min_sl, 2), round(q["peak_n0"], 2), round(q["node_dn_n1"], 2)),
+            ("Buy Sàn Dưới", "BUY", b1, round(b1 - min_sl, 2), round(q["peak_n0"], 2), round(q["node_up_n1"], 2)),
         ]
-        inv_text = f"📌 <b>Biên giếng lượng tử:</b> <code>{q['node_dn_n1']:,.2f}</code> – <code>{q['node_up_n1']:,.2f}</code>"
+        inv_text = f"📌 <b>Biên giếng lượng tử:</b> <code>{b1:,.2f}</code> – <code>{s1:,.2f}</code>"
 
-    # Evaluate EV & mark best positive Eff_EV
     evaluated = []
-    for item in specs:
-        label, side, entry, sl, tp1, tp2 = item
+    for label, side, entry, sl, tp1, tp2 in specs:
         stats = evaluate_barrier(paths, side, entry, sl, tp2)
         evaluated.append((label, side, entry, sl, tp1, tp2, stats))
 
@@ -419,12 +414,12 @@ def build_scenarios(paths: np.ndarray, p0: float, sigma_m15: float, m15: dict, h
             tag = "✅ Khả thi"
         blocks.append(
             f"{icon} <b>{label}</b> • {tag}\n"
-            f"• Entry: <code>{entry:,.2f}</code> | SL: <code>{sl:,.2f}</code>\n"
+            f"• Entry: <code>{entry:,.2f}</code> | SL: <code>{sl:,.2f}</code> (-{abs(entry - sl):.1f}$)\n"
             f"• TP1/TP2: <code>{tp1:,.2f}</code> / <code>{tp2:,.2f}</code>\n"
             f"• Fill: <code>{stats['fill']:.1f}%</code> | EV: <code>{stats['ev_usd']:+.2f}$</code> | Eff_EV: <code>{stats['eff_ev']:+.2f}$</code>"
         )
 
-    body = "<b>KỊCH BẢN (4h • SL chống xuyên hầm)</b>\n" + "\n\n".join(blocks) + f"\n\n{inv_text}"
+    body = "<b>KỊCH BẢN ZEUS v2.1 (4h • SL ≥ 2σ)</b>\n" + "\n\n".join(blocks) + f"\n\n{inv_text}"
     return header, body, is_wait
 
 
@@ -444,8 +439,8 @@ def send_telegram(message: str, silent: bool = False):
 
 
 def format_message(now_vn: str, source_label: str, p0: float, sigma_m15: float, vol_ratio: float,
-                   w_trend: float, m15: dict, h1: dict, h4: dict, q: dict, paths: np.ndarray) -> tuple[str, bool]:
-    header, plan_body, is_wait = build_scenarios(paths, p0, sigma_m15, m15, h1, h4, q)
+                   w_trend: float, m15: dict, h1: dict, h4: dict, q: dict, paths: np.ndarray, htf_gate: str) -> tuple[str, bool]:
+    header, plan_body, is_wait = build_scenarios(paths, p0, sigma_m15, m15, h1, h4, q, htf_gate)
 
     p1 = paths[:, 60]
     p2 = paths[:, 120]
@@ -461,8 +456,8 @@ def format_message(now_vn: str, source_label: str, p0: float, sigma_m15: float, 
         f"• Xuyên hầm trên: <code>{q['t_up']:.1f}%</code> | Phản xạ sàn: <code>{q['r_dn']:.1f}%</code>\n\n"
         f"{plan_body}\n\n"
         f"<b>ĐA KHUNG</b>\n"
-        f"{m15['icon']} M15 <b>{m15['bias']}</b> | {h1['icon']} H1 <b>{h1['bias']}</b> | {h4['icon']} H4 <b>{h4['bias']}</b>\n"
-        f"RSI <code>{m15['rsi']:.1f}</code> • ADX <code>{m15['adx']:.1f}</code> • Z20 <code>{m15['z20']:+.2f}</code> • ER <code>{m15['er10']:.2f}</code>\n"
+        f"{m15['icon']} M15 <b>{m15['bias']}</b> | {h1['icon']} H1 <b>{h1['bias']}</b> (ADX {h1['adx']:.1f}) | {h4['icon']} H4 <b>{h4['bias']}</b>\n"
+        f"RSI <code>{m15['rsi']:.1f}</code> • Z20 <code>{m15['z20']:+.2f}</code> • ER <code>{m15['er10']:.2f}</code>\n"
         f"EMA10/20/50/200: <code>{m15['ema10']:.1f}/{m15['ema20']:.1f}/{m15['ema50']:.1f}/{m15['ema200']:.1f}</code>\n\n"
         f"<b>MONTE CARLO</b> <i>(Trend {w_trend*100:.0f}% / OU {(1-w_trend)*100:.0f}%)</i>\n"
         f"1h: <code>{np.mean(p1):,.2f}</code> [{np.percentile(p1,16):,.1f}–{np.percentile(p1,84):,.1f}]\n"
@@ -485,20 +480,23 @@ def main():
     sigma_short = parkinson_vol(m15_df, 16)
     sigma_base = parkinson_vol(m15_df, 96)
     vol_ratio = sigma_short / sigma_base if sigma_base > 0 else 1.0
-    # Stabilized blend (caps post-news spike distortion so SL/TP stay calibrated)
     sigma_m15 = 0.50 * min(sigma_short, sigma_base * 1.45) + 0.50 * sigma_base
     sigma_1h = sigma_m15 * 2.0
 
+    htf_gate = get_htf_gate(h1, h4)
     q = solve_quantum_well(p0, sigma_1h, m15, h1, h4, pivots)
 
-    w_trend = float(np.clip((m15["er10"] + m15["adx"] / 50.0) / 2.0, 0.30, 0.70))
-    mu_m15 = float(np.clip(m15["ema_spread"] * 0.25, -1.8, 1.8))
-    paths = simulate_paths(p0, q["x0"], sigma_m15, mu_m15, w_trend)
+    # ZEUS v2.1: 65% H1 drift + 35% M15 drift (stops M15 noise from inverting HTF trend)
+    drift_h1 = float(np.clip(h1["ema_spread"] * 0.14, -1.2, 1.2))
+    drift_m15 = float(np.clip(m15["ema_spread"] * 0.28, -1.2, 1.2))
+    mu_m15 = 0.65 * drift_h1 + 0.35 * drift_m15
+    w_trend = float(np.clip(0.35 + (h1["adx"] / 50.0) * 0.52, 0.40, 0.70))
 
-    msg, is_wait = format_message(now_vn, source_label, p0, sigma_m15, vol_ratio, w_trend, m15, h1, h4, q, paths)
+    paths = simulate_paths(p0, q["x0"], sigma_m15, mu_m15, w_trend)
+    msg, is_wait = format_message(now_vn, source_label, p0, sigma_m15, vol_ratio, w_trend, m15, h1, h4, q, paths, htf_gate)
 
     send_telegram(msg, silent=is_wait)
-    print(f"Sent Quantum ZEUS alert successfully! (silent={is_wait})")
+    print(f"Sent ZEUS Quant v2.1 alert successfully! (gate={htf_gate}, silent={is_wait})")
 
 
 if __name__ == "__main__":
