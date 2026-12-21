@@ -399,11 +399,12 @@ def evaluate_barrier(paths: np.ndarray, side: str, entry: float, sl: float, tp: 
 
 
 def build_scenarios(
-    paths: np.ndarray, p0: float, sigma_m15: float, m15: dict, h1: dict, h4: dict, q: dict, htf_gate: str, qm: dict, pivots: dict
+    paths: np.ndarray, p0: float, sigma_m15: float, m15: dict, h1: dict, h4: dict, q: dict, htf_gate: str, qm: dict, pivots: dict, h1_df: pd.DataFrame
 ) -> tuple[str, str, bool, list[dict]]:
     """
-    ZEUS Quant v4.1 — Single Fixed Quantum SL* (x_SL*) + Single Fixed Target (x_TP*)
-    No DCA / no sliding SL. Optimizes 1 single entry E* along the curve between p0 and x_SL*.
+    ZEUS Quant v5.0 — Anti-Sweep Structural SL* (H1 ATR-scaled) + Donchian 20h Breakout & Sweep-Retest
+    Fixes tight EMA20+1.5$ stop-hunts by placing SL* outside H1 ATR sweep zone (>= 1.15 * H1 ATR)
+    and adding exact Breakout Stop entries alongside deep Sweep-Pullback entries.
     """
     effective_gate = htf_gate
     if qm.get("regime") == "SCATTERING_BULL":
@@ -411,60 +412,51 @@ def build_scenarios(
     elif qm.get("regime") == "SCATTERING_BEAR":
         effective_gate = "SHORT_ONLY"
 
-    anti_tunnel_buf = max(1.5, round(0.30 * sigma_m15, 2))
-    min_struct_dist = max(8.0, round(2.0 * sigma_m15, 2))
-    e_p4 = float(np.mean(paths[:, 240]))
+    atr_h1 = max(float(qm.get("atr14", 15.0)), 10.0)
+    anti_sweep_sl_dist = round(max(1.15 * atr_h1, 2.2 * sigma_m15, 16.0), 2)
+    bo_hi_20 = round(float(h1_df["high"].iloc[-21:-1].max()), 2) if len(h1_df) >= 22 else round(p0 + atr_h1, 2)
+    bo_lo_20 = round(float(h1_df["low"].iloc[-21:-1].min()), 2) if len(h1_df) >= 22 else round(p0 - atr_h1, 2)
+    swing_hi_12 = round(float(h1_df["high"].iloc[-12:].max()), 2) if len(h1_df) >= 12 else round(p0 + atr_h1, 2)
+    swing_lo_12 = round(float(h1_df["low"].iloc[-12:].min()), 2) if len(h1_df) >= 12 else round(p0 - atr_h1, 2)
 
     if effective_gate == "LONG_ONLY":
         side = "BUY"
-        header = f"🟢 <b>LONG ONLY ({qm.get('regime', 'HTF')}) — XAUUSD</b>"
+        header = f"🟢 <b>LONG ONLY ({qm.get('regime', 'HTF')}) — XAUUSD v5.0</b>"
         is_wait = False
-        # Fixed Quantum Structural SL* below M15/H1 EMA20 & WKB dn_wall
-        struct_dn = min(m15["ema20"], h1["ema20"], q["dn_wall"])
-        sl_star = round(min(struct_dn - anti_tunnel_buf, p0 - min_struct_dist), 2)
-        tp_star = round(max(pivots["R1"], e_p4, p0 + min_struct_dist * 1.35), 2)
-        span = max(p0 - sl_star, 4.0)
+        # Anti-Sweep SL* outside 12h Swing Low + 0.35*H1_ATR (never tight EMA20+1.5$)
+        sl_star = round(min(swing_lo_12 - 0.35 * atr_h1, p0 - anti_sweep_sl_dist), 2)
+        tp_star = round(max(pivots["R1"], p0 + 2.2 * atr_h1), 2)
+        bo_entry = round(max(bo_hi_20 + 0.15 * atr_h1, p0 + 1.0), 2)
         candidates = [
-            ("Near (0.20)", round(p0 - 0.20 * span, 2)),
-            ("H1 Hull9", round(min(max(h1["hull9"], sl_star + 3.0), p0 - 0.5), 2)),
-            ("Balanced (0.50)", round(p0 - 0.50 * span, 2)),
-            ("Deep (0.70)", round(p0 - 0.70 * span, 2)),
+            ("Breakout STOP (20h Hi)", bo_entry),
+            ("Sweep-Retest (H1 EMA20)", round(min(h1["ema20"], p0 - 0.25 * atr_h1), 2)),
+            ("Deep Liquidity (H1 EMA50)", round(min(h1["ema50"], p0 - 0.55 * atr_h1), 2)),
         ]
-        inv_text = f"⛔ <b>Khóa Sell ngược pha!</b> Hủy toàn bộ Buy nếu M15 đóng &lt; <code>{sl_star:,.2f}</code>"
+        inv_text = f"⛔ <b>Khóa Sell ngược pha!</b> Hủy Buy nếu H1 đóng &lt; <code>{sl_star:,.2f}</code> (Breakout 20h: <code>{bo_hi_20:,.2f}</code>)"
 
     elif effective_gate == "SHORT_ONLY":
         side = "SELL"
-        header = f"🔴 <b>SHORT ONLY ({qm.get('regime', 'HTF')}) — XAUUSD</b>"
+        header = f"🔴 <b>SHORT ONLY ({qm.get('regime', 'HTF')}) — XAUUSD v5.0</b>"
         is_wait = False
-        # Fixed Quantum Structural SL* above M15/H1 EMA20 & WKB up_wall
-        struct_up = max(m15["ema20"], h1["ema20"], q["up_wall"])
-        sl_star = round(max(struct_up + anti_tunnel_buf, p0 + min_struct_dist), 2)
-        tp_star = round(min(pivots["S1"], e_p4, p0 - min_struct_dist * 1.35), 2)
-        span = max(sl_star - p0, 4.0)
+        # Anti-Sweep SL* outside 12h Swing High + 0.35*H1_ATR (never tight EMA20+1.5$)
+        sl_star = round(max(swing_hi_12 + 0.35 * atr_h1, p0 + anti_sweep_sl_dist), 2)
+        tp_star = round(min(pivots["S1"], p0 - 2.2 * atr_h1), 2)
+        bo_entry = round(min(bo_lo_20 - 0.15 * atr_h1, p0 - 1.0), 2)
         candidates = [
-            ("Near (0.20)", round(p0 + 0.20 * span, 2)),
-            ("H1 Hull9", round(max(min(h1["hull9"], sl_star - 3.0), p0 + 0.5), 2)),
-            ("Balanced (0.50)", round(p0 + 0.50 * span, 2)),
-            ("Deep (0.70)", round(p0 + 0.70 * span, 2)),
+            ("Breakout STOP (20h Lo)", bo_entry),
+            ("Sweep-Retest (H1 EMA20)", round(max(h1["ema20"], p0 + 0.25 * atr_h1), 2)),
+            ("Deep Liquidity (H1 EMA50)", round(max(h1["ema50"], p0 + 0.55 * atr_h1), 2)),
         ]
-        inv_text = f"⛔ <b>Khóa Buy ngược pha!</b> Hủy toàn bộ Sell nếu M15 đóng &gt; <code>{sl_star:,.2f}</code>"
+        inv_text = f"⛔ <b>Khóa Buy ngược pha!</b> Hủy Sell nếu H1 đóng &gt; <code>{sl_star:,.2f}</code> (Breakout 20h: <code>{bo_lo_20:,.2f}</code>)"
 
     else:
-        # BOUND_SIDEWAY: evaluate both boundary edges with fixed WKB anti-tunneling SL
-        header = "⚪ <b>BOUND SIDEWAY / CANH BIÊN — XAUUSD</b>"
+        header = "⚪ <b>BOUND SIDEWAY / CHỜ BREAKOUT — XAUUSD v5.0</b>"
         is_wait = True
-        s1 = round(max(p0 + sigma_m15 * 1.0, q["up_wall"]), 2)
-        b1 = round(min(p0 - sigma_m15 * 1.0, q["dn_wall"]), 2)
-        sl_s = round(max(s1 + min_struct_dist, q["sl_up_anti"]), 2)
-        sl_b = round(min(b1 - min_struct_dist, q["sl_dn_anti"]), 2)
-        tp_mid = round(q["peak_n0"], 2)
-        st_s = evaluate_barrier(paths, "SELL", s1, sl_s, tp_mid, cost=0.60)
-        st_b = evaluate_barrier(paths, "BUY", b1, sl_b, tp_mid, cost=0.60)
         body = (
-            "<b>KỊCH BẢN BOUND SIDEWAY (0.01 lot • SL Lượng tử cố định)</b>\n"
-            f"🔴 Sell Rào Trên <code>{s1:,.2f}</code> | SL* <code>{sl_s:,.2f}</code> | TP* <code>{tp_mid:,.2f}</code> | EV <code>{st_s['ev_usd']:+.2f}$</code>\n"
-            f"🟢 Buy Sàn Dưới <code>{b1:,.2f}</code> | SL* <code>{sl_b:,.2f}</code> | TP* <code>{tp_mid:,.2f}</code> | EV <code>{st_b['ev_usd']:+.2f}$</code>\n\n"
-            f"📌 <b>Biên giếng lượng tử:</b> <code>{b1:,.2f}</code> – <code>{s1:,.2f}</code>"
+            f"<b>CHỜ BREAKOUT 20H (H1 ATR = {atr_h1:.1f}$ • Không đón đầu trong hộp)</b>\n"
+            f"🟢 <b>BUY STOP Breakout:</b> <code>{bo_hi_20 + 0.15 * atr_h1:,.2f}</code> | SL* <code>{bo_hi_20 - anti_sweep_sl_dist:,.2f}</code> | TP* <code>{bo_hi_20 + 2.2 * atr_h1:,.2f}</code>\n"
+            f"🔴 <b>SELL STOP Breakout:</b> <code>{bo_lo_20 - 0.15 * atr_h1:,.2f}</code> | SL* <code>{bo_lo_20 + anti_sweep_sl_dist:,.2f}</code> | TP* <code>{bo_lo_20 - 2.2 * atr_h1:,.2f}</code>\n\n"
+            f"📌 <b>Biên hộp 20h:</b> <code>{bo_lo_20:,.2f}</code> – <code>{bo_hi_20:,.2f}</code>"
         )
         return header, body, is_wait, []
 
@@ -595,8 +587,8 @@ def append_daily_backlog(now_dt: datetime, p0: float, htf_gate: str, qm: dict, d
 
 def format_message(now_vn: str, source_label: str, p0: float, sigma_m15: float, vol_ratio: float,
                    w_trend: float, m15: dict, h1: dict, h4: dict, q: dict, paths: np.ndarray,
-                   htf_gate: str, qm: dict, pivots: dict, tracker_updates: list[str], active_setups: list[dict]) -> tuple[str, bool, list[dict]]:
-    header, plan_body, is_wait, qc_specs = build_scenarios(paths, p0, sigma_m15, m15, h1, h4, q, htf_gate, qm, pivots)
+                   htf_gate: str, qm: dict, pivots: dict, h1_df: pd.DataFrame, tracker_updates: list[str], active_setups: list[dict]) -> tuple[str, bool, list[dict]]:
+    header, plan_body, is_wait, qc_specs = build_scenarios(paths, p0, sigma_m15, m15, h1, h4, q, htf_gate, qm, pivots, h1_df)
 
     if qm["verdict"] == "BLOCKED":
         is_wait = True
@@ -721,7 +713,7 @@ def main():
 
     paths = simulate_paths(p0, q["x0"], sigma_m15, mu_m15, w_trend, regime=qm.get("regime", "BOUND_SIDEWAY"))
     msg, is_wait, qc_specs = format_message(
-        now_vn, source_label, p0, sigma_m15, vol_ratio, w_trend, m15, h1, h4, q, paths, htf_gate, qm, pivots, tracker_updates, active_setups
+        now_vn, source_label, p0, sigma_m15, vol_ratio, w_trend, m15, h1, h4, q, paths, htf_gate, qm, pivots, h1_df, tracker_updates, active_setups
     )
 
     # Register SINGLE optimal QC-passed setup (no DCA)
