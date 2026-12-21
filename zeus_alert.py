@@ -412,6 +412,15 @@ def build_scenarios(
     elif qm.get("regime") == "SCATTERING_BEAR":
         effective_gate = "SHORT_ONLY"
 
+    # Liquidity Sweep Reversal Override: never chase SHORT right after an SSL bottom sweep (or LONG after BSL top sweep)
+    sweep_sig = qm.get("sweep_signal", "NONE")
+    if sweep_sig == "SWEEP_LOW_BULLISH":
+        effective_gate = "LONG_ONLY"
+        qm["regime"] = f"SSL_SWEEP_LONG ({qm.get('sweep_level', 0):,.2f})"
+    elif sweep_sig == "SWEEP_HIGH_BEARISH":
+        effective_gate = "SHORT_ONLY"
+        qm["regime"] = f"BSL_SWEEP_SHORT ({qm.get('sweep_level', 0):,.2f})"
+
     atr_h1 = max(float(qm.get("atr14", 15.0)), 10.0)
     anti_sweep_sl_dist = round(max(1.15 * atr_h1, 2.2 * sigma_m15, 16.0), 2)
     bo_hi_20 = round(float(h1_df["high"].iloc[-21:-1].max()), 2) if len(h1_df) >= 22 else round(p0 + atr_h1, 2)

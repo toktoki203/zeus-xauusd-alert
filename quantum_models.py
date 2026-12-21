@@ -250,6 +250,21 @@ def evaluate_quantum_state(df: pd.DataFrame, cfg: QuantumConfig | None = None) -
     else:
         regime = "SCATTERING_BULL" if (closes[-1] >= closes[-min(5, len(closes))]) else "SCATTERING_BEAR"
 
+    # Liquidity Sweep Reversal Detector (SSL / BSL Sweep on last 2 closed candles vs prior 12h range)
+    sweep_signal = "NONE"
+    sweep_level = 0.0
+    if len(closes) >= 16:
+        prev_lo_12 = float(np.min(lows[-14:-2]))
+        prev_hi_12 = float(np.max(highs[-14:-2]))
+        recent_lo = float(np.min(lows[-2:]))
+        recent_hi = float(np.max(highs[-2:]))
+        if recent_lo < prev_lo_12 and float(closes[-1]) > prev_lo_12:
+            sweep_signal = "SWEEP_LOW_BULLISH"
+            sweep_level = round(recent_lo, 2)
+        elif recent_hi > prev_hi_12 and float(closes[-1]) < prev_hi_12:
+            sweep_signal = "SWEEP_HIGH_BEARISH"
+            sweep_level = round(recent_hi, 2)
+
     return {
         "ewma_vol": round(ewma_v, 6),
         "garch_vol": round(garch_v, 6),
@@ -268,6 +283,8 @@ def evaluate_quantum_state(df: pd.DataFrame, cfg: QuantumConfig | None = None) -
         "r_kinetic": r_kinetic,
         "regime": regime,
         "day_range": round(day_range, 2),
+        "sweep_signal": sweep_signal,
+        "sweep_level": sweep_level,
         "verdict": verdict,
         "block_reason": block_reason,
     }
