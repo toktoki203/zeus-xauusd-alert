@@ -281,6 +281,7 @@ def diagnostics(f,symbol):
 
 def no_feed(sym,reason):
     return dict(symbol=sym,source="Không có feed đã xác nhận",action_gate="WAIT",reason=reason,stale=True,amd_plan=None,vol_surface=None,liquidity_map=None,candle_3d=None,rule_matrix=[],
+                gamma_flip=None,call_wall=None,put_wall=None,net_gex=None,vanna_bias=None,charm_bias=None,
                 wkb_reject_pct=None,ev_eff=None,stress_lcb=None,p_win_pct=None,rr_net=None,entry=None,sl_star=None,tp_target=None,ticket=None)
 
 def scan_one(sym,f,t):
@@ -444,7 +445,7 @@ if __name__=="__main__":
     p=argparse.ArgumentParser()
     p.add_argument("--once",action="store_true"); p.add_argument("--offline",action="store_true")
     p.add_argument("--self-test",action="store_true")
-    p.add_argument("--plan",choices=SYMBOLS,help="Read last saved snapshot; does not fetch or notify")
+    p.add_argument("--plan","--engine",dest="plan",choices=SYMBOLS,help="Read last saved snapshot; does not fetch or notify")
     args=p.parse_args()
     if args.self_test:
         import unittest
