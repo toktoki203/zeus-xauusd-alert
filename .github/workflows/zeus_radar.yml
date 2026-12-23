@@ -34,7 +34,7 @@ jobs:
       - run: python zeus_quant_engine.py --self-test
       - run: pytest -q tests/test_zeus_math.py
   scan:
-    if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch && vars.ZEUS_V43_ENABLED != '0'
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 12
     permissions:
