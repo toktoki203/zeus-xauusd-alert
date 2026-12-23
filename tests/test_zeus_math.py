@@ -214,3 +214,53 @@ class SessionDeliveryTests(unittest.TestCase):
         self.assertEqual(len(a),1)
         self.assertIn('New York',a[0]['caption'])
         self.assertEqual(make_plan(s,r,t+timedelta(minutes=10))[0],[])
+
+class DailyAMDDeliveryTests(unittest.TestCase):
+    def gold(self,t):
+        return dict(action_gate="WAIT",source="Twelve Data XAU/USD",data_mode="ALTERNATE",
+            stale=False,closed_at=t.isoformat(),timestamp_vn="23/12/2026 13:30",
+            snapshot_image="snapshots/XAUUSD_amd_latest.png",amd_plan=dict(
+            daily_open=3600.,asia_low=3580.,asia_high=3610.,asia_eq=3595.,asia_complete=False,
+            pdh=3630.,pdl=3567.,amd_phase="A",bias="BEARISH_CONTEXT",reversal_pivot=3599.))
+    def test_daily_image_once_and_next_day(self):
+        from zeus_notify import make_plan
+        t=pd.Timestamp("2026-12-23T01:00Z").to_pydatetime()
+        d=self.gold(t); snap={"assets":{"XAUUSD":d}}
+        a,r=make_plan(snap,{},t)
+        self.assertEqual(len(a),1);self.assertTrue(a[0]["require_image"])
+        self.assertIn("AMD NGÀY",a[0]["caption"]);self.assertIn("tạm tính",a[0]["caption"])
+        self.assertIn("không phải OANDA",a[0]["caption"])
+        later=t+timedelta(minutes=30);d["closed_at"]=later.isoformat()
+        self.assertEqual(make_plan(snap,r,later)[0],[])
+        nextday=t+timedelta(days=1);d["closed_at"]=nextday.isoformat()
+        self.assertEqual(len(make_plan(snap,r,nextday)[0]),1)
+    def test_no_stale_proxy_or_missing_image(self):
+        from zeus_notify import make_plan
+        t=pd.Timestamp("2026-12-23T01:00Z").to_pydatetime()
+        for changes in ({"stale":True},{"closed_at":(t-timedelta(minutes=21)).isoformat()},
+                        {"source":"Yahoo Finance GC=F"},{"snapshot_image":None},{"amd_plan":None}):
+            d=dict(self.gold(t),**changes)
+            self.assertEqual(make_plan({"assets":{"XAUUSD":d}},{},t)[0],[])
+    def test_daily_merges_with_first_session_and_preserves_second_session(self):
+        from zeus_notify import make_plan
+        t=pd.Timestamp("2026-12-23T07:30Z").to_pydatetime()
+        d=self.gold(t);snap={"assets":{"XAUUSD":d}}
+        a,r=make_plan(snap,{},t)
+        self.assertEqual(len(a),1);self.assertIn("London",a[0]["caption"])
+        self.assertIn("AMD NGÀY",a[0]["caption"]);self.assertIn("DAILY_AMD:2026-12-23:XAUUSD",r)
+        later=pd.Timestamp("2026-12-23T12:30Z").to_pydatetime();d["closed_at"]=later.isoformat()
+        b,_=make_plan(snap,r,later)
+        self.assertEqual(len(b),1);self.assertIn("New York",b[0]["caption"])
+        self.assertNotIn("AMD NGÀY",b[0]["caption"])
+    def test_missing_required_png_does_not_fallback_to_text(self):
+        from zeus_notify import send_plan
+        with tempfile.TemporaryDirectory() as td,patch("zeus_notify.OUT",Path(td)),patch("zeus_notify.requests.post") as post:
+            with self.assertRaises(SystemExit):
+                send_plan([{"caption":"daily","image":"snapshots/XAUUSD_amd_latest.png","require_image":True}],"TEST","CHAT")
+            post.assert_not_called()
+
+    def test_push_does_not_create_extra_daily_event(self):
+        from zeus_notify import make_plan
+        t=pd.Timestamp("2026-12-23T01:00Z").to_pydatetime()
+        snap={"assets":{"XAUUSD":self.gold(t)}}
+        self.assertEqual(make_plan(snap,{},t,allow_daily=False)[0],[])
