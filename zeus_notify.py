@@ -50,6 +50,38 @@ def pre_session(now):
             return key,name,opening.astimezone(VN)
     return None
 
+def daily_amd_ready(d, now):
+    """One current-day research image when the data source and range are valid."""
+    v=now.astimezone(VN)
+    minute=v.hour*60+v.minute
+    if v.weekday()>=5 or not 390<=minute<1200 or not age_ok(d,now):
+        return False
+    if d.get("source")!="Twelve Data XAU/USD" or d.get("data_mode")!="ALTERNATE":
+        return False
+    if d.get("snapshot_image")!="snapshots/XAUUSD_amd_latest.png":
+        return False
+    if datetime.fromisoformat(d["closed_at"]).astimezone(VN).date()!=v.date():
+        return False
+    a=d.get("amd_plan") or {}
+    x=[a.get(k) for k in ("daily_open","asia_low","asia_high")]
+    return all(isinstance(y,(int,float)) and not isinstance(y,bool) and math.isfinite(y) and y>0 for y in x) and x[1]<=x[2]
+
+def daily_amd_caption(d,now,kind="AMD NGÀY"):
+    a=d.get("amd_plan") or {}
+    def v(k): return fmt(a.get(k))
+    def trap(k):
+        x=a.get(k)
+        return "–".join(fmt(y) for y in x) if isinstance(x,list) and len(x)==2 else "chưa xác nhận"
+    return (f"ZEUS v4.3+ · XAUUSD — {kind} ({now.astimezone(VN):%H:%M %d/%m})\n"
+        f"Nguồn: {fmt(d.get('source'))} (không phải OANDA). Nến đóng: {fmt(d.get('timestamp_vn'))} VN\n"
+        f"Giá {fmt(d.get('price'))} · Pha AMD {v('amd_phase')} · Gate {fmt(d.get('action_gate'))}\n"
+        f"PDH / PDL (ngày nghiên cứu): {v('pdh')} / {v('pdl')}\n"
+        f"Daily Open {v('daily_open')} · Á {v('asia_low')}–{v('asia_high')} · EQ {v('asia_eq')} ({'đã chốt' if a.get('asia_complete') is True else 'tạm tính'})\n"
+        f"BSL trap {trap('bsl_trap')} · SSL trap {trap('ssl_trap')}\n"
+        f"Reversal tham chiếu {v('reversal_pivot')} · No-Chase {v('no_chase_low')} / {v('no_chase_high')}\n"
+        f"Bias {v('bias')} · R_K {fmt(d.get('r_k'))} · W2 {fmt(d.get('w2_z'))} · Guard {fmt(d.get('v43_guard'))}\n"
+        "WAIT: chờ sweep/reclaim, MSS, retest và các cổng đã kiểm định. Không xác nhận lệnh.")[:1000]
+
 def make_plan(snap,previous,now,bootstrap=False):
     output=[];reserve=valid_reservations(previous,now)
     v=now.astimezone(VN)
@@ -67,6 +99,12 @@ def make_plan(snap,previous,now,bootstrap=False):
         sent=add("BOOTSTRAP:V43",("ZEUS v4.3+ · RADAR ONLINE\nKiểm tra kết nối bot / dữ liệu, không phải tín hiệu đặt lệnh.\n"+statuses+"\nNhận bản tin phiên và cảnh báo xung khi đủ dữ liệu. PASS vẫn khóa.")[:1000],True,image)
         # Avoid both startup + regular briefings in the same run.
         if sent:return output,reserve
+    gold=assets.get("XAUUSD") or {}
+    daily_key=f"DAILY_AMD:{v.date()}:XAUUSD"
+    daily_pending=daily_amd_ready(gold,now) and daily_key not in reserve
+    if daily_pending and not session:
+        if add(daily_key,daily_amd_caption(gold,now),True,gold["snapshot_image"]):
+            output[-1]["require_image"]=True
     for sym in SYMS:
         d=assets.get(sym)
         if not isinstance(d,dict):continue
@@ -77,8 +115,14 @@ def make_plan(snap,previous,now,bootstrap=False):
             body=caption(sym,d,title,now) if age_ok(d,now) else (
                 f"ZEUS · {sym} · {title}\nĐỨNG NGOÀI — chưa có nến mới được xác nhận. "
                 f"Nguồn {fmt(d.get('source'))} · Nến cuối {fmt(d.get('timestamp_vn'))}")
+            merged_daily=sym=="XAUUSD" and daily_pending and image is not None
+            if merged_daily:
+                body=daily_amd_caption(d,now,"AMD NGÀY + "+title)
             if add(f"BRIEFING:{v.date()}:{slot}:{sym}",body,True,image):
                 output[-1]["deadline"]=opening.isoformat()
+                if merged_daily:
+                    reserve[daily_key]=now.isoformat()
+                    output[-1]["require_image"]=True
             continue
         if d.get("data_mode")!="LIVE_API" or not age_ok(d,now):continue
         if d.get("action_gate")=="PRE_EXPANSION":
@@ -97,6 +141,8 @@ def send_plan(msgs,token,chat):
             img=msg.get("image")
             if img and img not in {"snapshots/"+sym+"_amd_latest.png" for sym in SYMS}:raise ValueError("Invalid image")
             path=OUT/(img or "")
+            if msg.get("require_image") and (not img or not path.is_file()):
+                raise ValueError("Required AMD image is missing")
             if img and path.is_file():
                 with path.open("rb") as photo:
                     r=requests.post("https://api.telegram.org/bot"+token+"/sendPhoto",data={"chat_id":chat,"caption":msg["caption"]},files={"photo":photo},timeout=25)
