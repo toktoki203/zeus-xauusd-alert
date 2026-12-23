@@ -55,11 +55,31 @@ def pre_session(now):
             return key,name,opening.astimezone(VN)
     return None
 
-def daily_amd_ready(d, now):
-    """One current-day research image when the data source and range are valid."""
+def active_session(now):
+    """Core London/NY research windows, 08:00–12:00 local; DST from IANA."""
+    for key,city,name in (("EU","Europe/London","London"),("US","America/New_York","New York")):
+        local=now.astimezone(ZoneInfo(city))
+        if local.weekday()<5 and 8<=local.hour<12:
+            return key,name,local
+    return None
+
+def in_session_caption(d,now,name):
+    """Fresh research only; never reinterpret ALTERNATE as live or WAIT as a trade."""
+    a=d.get("amd_plan") or {}
+    return (f"ZEUS · XAUUSD | TRONG PHIÊN {name} · {now.astimezone(VN):%H:%M %d/%m} VN\n"
+        f"WAIT / NGHIÊN CỨU · Nguồn {fmt(d.get('source'))} (không phải OANDA)\n"
+        f"Giá {fmt(d.get('price'))} · Nến đóng {fmt(d.get('timestamp_vn'))}\n"
+        f"AMD {fmt(a.get('amd_phase'))} | R_K {fmt(d.get('r_k'))} | W2 {fmt(d.get('w2_z'))} | VR {fmt(d.get('vr_t'))}\n"
+        f"Guard {fmt(d.get('v43_guard'))} · Bias {fmt(a.get('bias'))}\n"
+        f"Hộp Á {fmt(a.get('asia_low'))} – {fmt(a.get('asia_high'))} | EQ {fmt(a.get('asia_eq'))}\n"
+        f"PDH / PDL {fmt(a.get('pdh'))} / {fmt(a.get('pdl'))} · Pivot {fmt(a.get('reversal_pivot'))}\n"
+        f"{str(a.get('plan_summary') or 'Chờ cấu trúc xác nhận.')[:240]}\n"
+        "Chưa có xác nhận lệnh; không đuổi giá.")[:1000]
+
+def fresh_amd_snapshot(d,now):
+    """Same-day fresh snapshot, independent of delivery session."""
     v=now.astimezone(VN)
-    minute=v.hour*60+v.minute
-    if v.weekday()>=5 or not 390<=minute<1200 or not age_ok(d,now):
+    if v.weekday()>=5 or not age_ok(d,now):
         return False
     if d.get("source")!="Twelve Data XAU/USD" or d.get("data_mode")!="ALTERNATE":
         return False
@@ -70,6 +90,12 @@ def daily_amd_ready(d, now):
     a=d.get("amd_plan") or {}
     x=[a.get(k) for k in ("daily_open","asia_low","asia_high")]
     return all(isinstance(y,(int,float)) and not isinstance(y,bool) and math.isfinite(y) and y>0 for y in x) and x[1]<=x[2]
+
+def daily_amd_ready(d,now):
+    """One morning/day image; independent of hourly session delivery."""
+    v=now.astimezone(VN)
+    minute=v.hour*60+v.minute
+    return 390<=minute<1200 and fresh_amd_snapshot(d,now)
 
 def daily_amd_caption(d,now,kind="AMD NGÀY"):
     a=d.get("amd_plan") or {}
@@ -92,13 +118,14 @@ def make_plan(snap,previous,now,bootstrap=False,allow_daily=True):
     output=[];reserve=valid_reservations(previous,now)
     v=now.astimezone(VN)
     session=pre_session(now)
+    active=active_session(now)
     def add(key,text,once=False,image=None):
         old=reserve.get(key)
         if old and (once or now-datetime.fromisoformat(old)<timedelta(hours=1)):return False
         reserve[key]=now.isoformat();output.append({"caption":text,"image":image});return True
     assets=snap.get("assets") or {}
     # A single neutral startup confirmation on first rollout. No trading call.
-    if bootstrap and not session:
+    if bootstrap and not session and not active:
         statuses="\n".join(f"{sym}: {fmt((assets.get(sym) or {}).get('action_gate','WAIT'))} | {fmt((assets.get(sym) or {}).get('source','NO_FEED'))}" for sym in SYMS)
         gold=assets.get("XAUUSD") or {}
         image=gold.get("snapshot_image") if gold.get("snapshot_image")=="snapshots/XAUUSD_amd_latest.png" and age_ok(gold,now) else None
@@ -108,7 +135,7 @@ def make_plan(snap,previous,now,bootstrap=False,allow_daily=True):
     gold=assets.get("XAUUSD") or {}
     daily_key=f"DAILY_AMD:{v.date()}:XAUUSD"
     daily_pending=allow_daily and daily_amd_ready(gold,now) and daily_key not in reserve
-    if daily_pending and not session:
+    if daily_pending and not session and not active:
         if add(daily_key,daily_amd_caption(gold,now),True,gold["snapshot_image"]):
             output[-1]["require_image"]=True
     for sym in SYMS:
@@ -129,6 +156,26 @@ def make_plan(snap,previous,now,bootstrap=False,allow_daily=True):
                 if merged_daily:
                     reserve[daily_key]=now.isoformat()
                     output[-1]["require_image"]=True
+            continue
+        if active and sym=="XAUUSD":
+            slot,name,local=active
+            prefix=f"IN_SESSION:{local.date()}:{slot}:XAUUSD:"
+            key=prefix+f"{local.hour:02d}"
+            recent=any(k.startswith(prefix) and now-datetime.fromisoformat(stamp)<timedelta(minutes=50)
+                       for k,stamp in reserve.items())
+            if not recent:
+                fresh=(fresh_amd_snapshot(d,now) and (d.get("amd_plan") or {}).get("asia_complete") is True)
+                if fresh:
+                    text=in_session_caption(d,now,name)
+                else:
+                    text=(f"ZEUS · XAUUSD | TRONG PHIÊN {name} · {v:%H:%M %d/%m} VN\n"
+                          f"WAIT — dữ liệu/ảnh AMD chưa đủ hoặc nến đã cũ. Nguồn {fmt(d.get('source'))}; "
+                          f"nến cuối {fmt(d.get('timestamp_vn'))}. Không phát mức giá/lệnh chưa xác minh.")
+                if add(key,text,True,image if fresh else None):
+                    output[-1]["deadline"]=(now+timedelta(minutes=10)).isoformat()
+                    if fresh:
+                        output[-1]["require_image"]=True
+                        if daily_pending:reserve[daily_key]=now.isoformat()
             continue
         if d.get("data_mode")!="LIVE_API" or not age_ok(d,now):continue
         if d.get("action_gate")=="PRE_EXPANSION":
