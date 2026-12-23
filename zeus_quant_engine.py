@@ -412,6 +412,9 @@ def run_cycle(*,uploads=None,live_okx=True,force_briefing=False,offline=False):
                 from zeus_amd_plan import build_amd_plan
                 from zeus_diagnostics import build_diagnostics
                 d["amd_plan"]=build_amd_plan(f,d,sym)
+                # Internal extrema are inputs only. Keep the published v2 asset schema stable.
+                d.pop("h1_close_min30",None)
+                d.pop("h1_close_max30",None)
                 from zeus_amd_plan import daily_buckets
                 bounds=[]
                 if d["amd_plan"]["htf_high"] is not None:

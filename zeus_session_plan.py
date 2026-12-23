@@ -186,6 +186,7 @@ def draw_session_card(d,f,outfile):
         ft(.95,.940,'WAIT',ha='right',fontsize=23,color=gold,weight='bold')
         ft(.95,.905,_fmt(d['price'])+' USD/oz',ha='right',fontsize=16)
         direction={'LOWER':'THIÊN GIẢM','UPPER':'THIÊN TĂNG','NEUTRAL':'TRUNG TÍNH'}[p['side']]
+        if a.get('scenario_type')=='MEAN_REVERSION_RANGE':direction='HỒI BIÊN VỀ OB'
         flag=' · GUARD KHÓA HƯỚNG' if p['blocked'] else ''
         ft(.05,.840,f"{direction}{flag}  |  R_K {d['r_k']:.4f} · W₂ Z {_fmt(d.get('w2_z'))} · VR {_fmt(d.get('vr_t'))} · HTF {a.get('htf_zone','—')}",fontsize=12,color=red if p['side']=='LOWER' else teal if p['side']=='UPPER' else gold,weight='bold')
         ax=fig.add_axes([.065,.445,.586,.342]);ax.set_title('01 / THỰC TẾ & MỐC QUAN SÁT',loc='left',fontsize=13,weight='bold')
@@ -207,10 +208,10 @@ def draw_session_card(d,f,outfile):
             if a.get(k) is not None:ax.axhline(a[k],color=c,ls=ls,lw=1.4)
         m=actual.loc[(actual.index>p['times'][1])&(actual.index<=p['times'][3])]
         if not m.empty and p['complete']:
-            for series,tag,dy in [(m.high,'Đỉnh M',8),(m.low,'Đáy M',-14)]:
+            for series,tag,dy in [(m.high,'Đỉnh M',12),(m.low,'Đáy M',-16)]:
                 stamp=series.idxmax() if dy>0 else series.idxmin()
                 y=series.loc[stamp]
-                ax.annotate(f'{tag} {_fmt(y)}',(hv(stamp),y),xytext=(-4,dy),ha='right',textcoords='offset points',fontsize=8,color=ink,bbox=dict(fc='white',alpha=.88,ec='none',pad=1))
+                ax.annotate(f'{tag} {_fmt(y)}',(hv(stamp),y),xytext=(6,dy),ha='left' if hv(stamp)<21 else 'right',textcoords='offset points',fontsize=8,color=ink,bbox=dict(fc='white',alpha=.88,ec='none',pad=1))
         zone=a.get("retest_zone")
         if zone:
             low,high=zone
