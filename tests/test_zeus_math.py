@@ -264,3 +264,20 @@ class DailyAMDDeliveryTests(unittest.TestCase):
         t=pd.Timestamp("2026-12-23T01:00Z").to_pydatetime()
         snap={"assets":{"XAUUSD":self.gold(t)}}
         self.assertEqual(make_plan(snap,{},t,allow_daily=False)[0],[])
+
+class AMDForwardTests(unittest.TestCase):
+    def test_forward_discrete_first_passage_and_png(self):
+        import io, struct
+        import numpy as np
+        from zeus_amd_forward import draw, eligible, forecast
+        d={'source':'Twelve Data XAU/USD','symbol':'XAUUSD','data_mode':'ALTERNATE','action_gate':'WAIT',
+           'stale':False,'age_minutes':12,'closed_at':'2026-12-23T06:30:00+00:00',
+           'price':3591.23797,'mu_1h':-2.2211724481352055,'sigma_1h':6.346206994672016,
+           'amd_plan':{'asia_low':3583.20195,'asia_high':3612.26248,'asia_eq':3597.732215,'asia_complete':False}}
+        r=forecast(d)
+        np.testing.assert_allclose(r['base_hits'][1],[66.9316666667,31.205,1.8633333333]);np.testing.assert_allclose(r['stress_hits'][1],[62.21,32.6066666667,5.1833333333])
+        self.assertTrue(all(abs(sum(h)-100)<1e-8 for h in r['base_hits']))
+        self.assertTrue(all(r['base_hits'][i][0]<=r['base_hits'][i+1][0] for i in range(2)))
+        out=io.BytesIO();draw(d,out,r);self.assertEqual(struct.unpack('>II',out.getvalue()[16:24]),(1600,1100))
+        self.assertFalse(eligible(dict(d,stale=True)));self.assertFalse(eligible(dict(d,source='CSV chưa xác minh')))
+        self.assertIsNone(forecast(dict(d,price=d['amd_plan']['asia_low']),n=40,ns=30)['base_hits'][0])
