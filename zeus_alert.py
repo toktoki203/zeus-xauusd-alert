@@ -12,6 +12,7 @@ import requests
 from amd_chart import render_amd_snapshot
 from quantum_models import evaluate_quantum_state
 from setup_tracker import load_active_setups, save_active_setups, update_active_setups, register_new_setups
+from zeus_squeeze_radar import evaluate_squeeze_radar, format_squeeze_alert, should_alert
 
 VN_TZ = timezone(timedelta(hours=7))
 
@@ -778,7 +779,12 @@ def main():
             f"• D (Dự báo 4h): <code>{p4_mean:,.2f}</code> [{np.percentile(paths[:,240],16):,.1f}–{np.percentile(paths[:,240],84):,.1f}]"
         )
 
+    radar = evaluate_squeeze_radar(m15_closed)
+    radar_msg = format_squeeze_alert(radar) if radar["level"] != "NONE" else None
+
     if args.dry_run:
+        if radar_msg:
+            print(radar_msg + "\n")
         print(msg)
         if amd_img_path:
             print(f"\n[DRY-RUN AMD PHOTO] Rendered to {amd_img_path} | title={amd_title}")
@@ -787,8 +793,10 @@ def main():
         if amd_img_path:
             send_telegram_photo(amd_img_path, amd_caption, silent=False)
             mark_amd_sent(amd_key)
+        if radar_msg and should_alert(radar):
+            send_telegram(radar_msg, silent=(radar["level"] != "HIGH"))
         send_telegram(msg, silent=is_wait)
-        print(f"Sent ZEUS Quant v6.0 alert! (regime={qm['regime']}, verdict={qm['verdict']}, amd_photo={bool(amd_img_path)}, active={len(updated_setups)})")
+        print(f"Sent ZEUS Quant v6.0 alert! (regime={qm['regime']}, verdict={qm['verdict']}, amd_photo={bool(amd_img_path)}, squeeze={radar['level']}, active={len(updated_setups)})")
 
 
 if __name__ == "__main__":
