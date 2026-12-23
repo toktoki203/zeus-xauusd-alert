@@ -82,7 +82,7 @@ def daily_amd_caption(d,now,kind="AMD NGÀY"):
         f"Bias {v('bias')} · R_K {fmt(d.get('r_k'))} · W2 {fmt(d.get('w2_z'))} · Guard {fmt(d.get('v43_guard'))}\n"
         "WAIT: chờ sweep/reclaim, MSS, retest và các cổng đã kiểm định. Không xác nhận lệnh.")[:1000]
 
-def make_plan(snap,previous,now,bootstrap=False):
+def make_plan(snap,previous,now,bootstrap=False,allow_daily=True):
     output=[];reserve=valid_reservations(previous,now)
     v=now.astimezone(VN)
     session=pre_session(now)
@@ -101,7 +101,7 @@ def make_plan(snap,previous,now,bootstrap=False):
         if sent:return output,reserve
     gold=assets.get("XAUUSD") or {}
     daily_key=f"DAILY_AMD:{v.date()}:XAUUSD"
-    daily_pending=daily_amd_ready(gold,now) and daily_key not in reserve
+    daily_pending=allow_daily and daily_amd_ready(gold,now) and daily_key not in reserve
     if daily_pending and not session:
         if add(daily_key,daily_amd_caption(gold,now),True,gold["snapshot_image"]):
             output[-1]["require_image"]=True
@@ -165,7 +165,8 @@ def main():
         try:
             if not timedelta(0)<=now-datetime.fromisoformat(snap["updated_at"])<=timedelta(minutes=20):raise ValueError
         except (KeyError,TypeError,ValueError):raise SystemExit("Missing/stale scan snapshot; not sent.")
-        msgs,res=make_plan(snap,read_json(DELIVERY,{}),now,a.bootstrap and os.getenv("GITHUB_EVENT_NAME")!="push")
+        event=os.getenv("GITHUB_EVENT_NAME")
+        msgs,res=make_plan(snap,read_json(DELIVERY,{}),now,a.bootstrap and event!="push",allow_daily=event!="push")
         atomic(DELIVERY,res);atomic(PLAN,msgs);print("Planned",len(msgs));return
     msgs=read_json(PLAN,[]);PLAN.unlink(missing_ok=True);send_plan(msgs,token,chat)
 
