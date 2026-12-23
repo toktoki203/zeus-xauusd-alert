@@ -67,3 +67,10 @@ def test_real_entrypoint_png_and_mismatch(tmp_path,monkeypatch):
     p=tmp_path/'card.png';assert render_forward(d,p,f=f)
     assert struct.unpack('>II',p.read_bytes()[16:24])==(1600,1100)
     assert not render_forward(dict(d,stale=True),p,f=f)
+
+def test_neutral_watch_is_nearest_not_default_bearish():
+    ix=pd.date_range('2026-12-22T00:00Z','2026-12-23T07:00Z',freq='15min')
+    f=pd.DataFrame(dict(open=100.,high=105.,low=95.,close=103.),index=ix)
+    d=dict(closed_at=ix[-1].isoformat(),price=103.,mu_1h=0.,r_k=.02,w2_z=1.3,vr_t=1.2,
+           v43_guard='SQUEEZE_BULL',amd_plan=dict(asia_low=95.,asia_high=105.,asia_complete=True,pdh=110.,pdl=90.))
+    p=build_session_plan(f,d);assert p['side']=='NEUTRAL' and p['watch']=='UPPER'
