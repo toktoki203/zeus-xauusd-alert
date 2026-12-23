@@ -1,0 +1,270 @@
+"""Session-specific AMD research planner, causal (closed M15), no trade orders.
+Empirical session transitions are descriptions of available complete research days,
+not estimates of validated trade win rates. MC remains a separate diagnostic.
+"""
+from datetime import datetime,time,timedelta
+from zoneinfo import ZoneInfo
+import math
+import numpy as np
+import pandas as pd
+
+VN=ZoneInfo("Asia/Ho_Chi_Minh")
+STEP=pd.Timedelta(minutes=15)
+STATES=("BELOW","INSIDE","ABOVE")
+
+def session_times(day):
+    """Asian range follows current engine convention; market-open clocks use real DST."""
+    local=pd.Timestamp(day).tz_localize(VN)
+    shift=int(4<=local.month<=10)  # match existing AMD Asia-range convention
+    def open_at(zone):
+        return pd.Timestamp(datetime.combine(local.date(),time(8),tzinfo=ZoneInfo(zone))).tz_convert(VN)
+    return (local+pd.Timedelta(hours=6-shift), local+pd.Timedelta(hours=14-shift),
+            open_at("Europe/London"),open_at("America/New_York"),local+pd.Timedelta(days=1))
+
+def contiguous_slice(f,start,end):
+    """Candles close in (start,end], exactly all 15m timestamps."""
+    g=f.loc[(f.index>start)&(f.index<=end)]
+    n=int((end-start)/STEP)
+    if n<=0 or len(g)!=n or g.index[0]!=start+STEP or g.index[-1]!=end or not g.index.to_series().diff().dropna().eq(STEP).all():
+        return None
+    return g
+
+def state_at(p,lo,hi):
+    return "BELOW" if p<lo else "ABOVE" if p>hi else "INSIDE"
+
+def pre_features(g,lo,hi):
+    eq=(lo+hi)/2
+    if len(g)<5:return None
+    px=float(g.close.iloc[-1]);mom=px-float(g.close.iloc[-5])
+    return (int(px>=eq),int(mom>=0))
+
+def historical_transitions(f,t0):
+    """Only complete earlier calendar days from exact input stream; no future rows."""
+    f=f.loc[f.index<=t0];current=t0.tz_convert(VN).date()
+    rows=[]
+    for day in sorted(set(f.index.tz_convert(VN).date)):
+        if day>=current or day.weekday()>=5:continue
+        a0,a1,london,ny,end=session_times(day)
+        asia=contiguous_slice(f,a0,a1)
+        eu=contiguous_slice(f,a1,ny)
+        us=contiguous_slice(f,ny,end)
+        if asia is None or eu is None or us is None:continue
+        lo=float(asia.low.min());hi=float(asia.high.max())
+        if not lo<hi:continue
+        feat=pre_features(asia,lo,hi)
+        rows.append(dict(day=str(day),features=feat,eu=state_at(float(eu.close.iloc[-1]),lo,hi),
+                         us=state_at(float(us.close.iloc[-1]),lo,hi)))
+    return rows
+
+def counts(rows,key):
+    count={s:sum(r[key]==s for r in rows) for s in STATES}
+    return dict(n=len(rows),counts=count)
+
+def wilson(k,n,z=1.96):
+    if n==0:return None
+    p=k/n;den=1+z*z/n;center=(p+z*z/(2*n))/den
+    half=z*math.sqrt((p*(1-p)+z*z/(4*n))/n)/den
+    return [max(0,center-half),min(1,center+half)]
+
+def structure(f,a1,lo,hi,t0):
+    """Observe sweeps, displacement MSS and break/retest from closed candles.
+    Pivot known at sweep iff right 2 confirmation bars finish before sweep.
+    A sweep is not a liquidity/order-book observation.
+    """
+    x=f.loc[f.index<=t0].tail(200)
+    o=x.open.to_numpy(float); h=x.high.to_numpy(float); l=x.low.to_numpy(float); c=x.close.to_numpy(float)
+    t=x.index
+    body=np.abs(c-o)
+    events=[]; sweeps=[]; active=None; last_break=None; segments=[]
+    for i in range(len(x)):
+        if t[i]<=a1 or i<20: continue
+        if not t[max(0,i-20):i+1].to_series().diff().dropna().eq(STEP).all():continue
+        lower=l[i]<lo and lo<c[i]<hi
+        upper=h[i]>hi and lo<c[i]<hi
+        if lower and upper:
+            active=None;events.append((t[i],"DUAL_SWEEP",None));continue
+        if lower or upper:
+            side="LONG" if lower else "SHORT"
+            pool=lo if lower else hi
+            candidates=[]
+            for k in range(max(2,i-50),i-2):
+                w=h[k-2:k+3] if lower else l[k-2:k+3]
+                pivot=h[k] if lower else l[k]
+                if (pivot>max(w[0],w[1],w[3],w[4])) if lower else (pivot<min(w[0],w[1],w[3],w[4])):
+                    candidates.append(k)
+            threshold=(float(h[candidates[-1]]) if lower else float(l[candidates[-1]])) if candidates else None
+            active=dict(side=side,pool=pool,at=t[i],mss_level=threshold,extreme=float(l[i] if lower else h[i]))
+            sweeps.append(active.copy());events.append((t[i],"SSL_RECLAIM" if lower else "BSL_RECLAIM",pool))
+        if active and t[i]>active['at']:
+            side=active['side']
+            if (side=="LONG" and c[i]<lo) or (side=="SHORT" and c[i]>hi):active=None
+            elif active['mss_level'] is not None:
+                threshold=active['mss_level']
+                displace=body[i]>=1.5*float(np.mean(body[i-20:i])) and body[i]>0
+                crossed=(c[i]>threshold and c[i-1]<=threshold and c[i]>o[i]) if side=="LONG" else (c[i]<threshold and c[i-1]>=threshold and c[i]<o[i])
+                if displace and crossed:
+                    events.append((t[i],"MSS_BULL" if side=="LONG" else "MSS_BEAR",threshold));active=None
+        if c[i]<lo and c[i-1]<lo:
+            if last_break!="BELOW":events.append((t[i],"BREAK_BELOW",lo));last_break="BELOW"
+            if h[i]>=lo:events.append((t[i],"RETEST_BELOW",lo))
+        elif c[i]>hi and c[i-1]>hi:
+            if last_break!="ABOVE":events.append((t[i],"BREAK_ABOVE",hi));last_break="ABOVE"
+            if l[i]<=hi:events.append((t[i],"RETEST_ABOVE",hi))
+        elif lo<=c[i]<=hi:last_break=None
+    recent=events[-1] if events else None
+    return dict(event=recent[1] if recent else "NO_TRIGGER",level=recent[2] if recent else None,
+                time=recent[0].tz_convert(VN).strftime("%H:%M") if recent else None,
+                active_sweep=active,events=events)
+
+def build_session_plan(f,d):
+    t0=pd.Timestamp(d["closed_at"])
+    f=f.loc[f.index<=t0].copy()
+    if f.empty or f.index[-1]!=t0 or not np.isclose(f.close.iloc[-1],d["price"],rtol=0,atol=1e-6):
+        raise ValueError("Snapshot and candle evidence mismatch")
+    day=t0.tz_convert(VN).date()
+    a0,a1,london,ny,end=session_times(day)
+    a=d["amd_plan"];lo=float(a["asia_low"]);hi=float(a["asia_high"]);eq=(lo+hi)/2
+    if not lo<hi:raise ValueError("invalid Asia range")
+    complete=a.get("asia_complete") is True and t0>=a1
+    asia=contiguous_slice(f,a0,a1) if complete else None
+    if asia is None or not np.isclose(asia.low.min(),lo,atol=1e-6,rtol=0) or not np.isclose(asia.high.max(),hi,atol=1e-6,rtol=0):
+        complete=False
+    event=structure(f,a1,lo,hi,t0) if complete else dict(event="ASIA_NOT_FROZEN",level=None,time=None,active_sweep=None,events=[])
+    hist=historical_transitions(f,t0)
+    feat=pre_features(asia,lo,hi) if complete else None
+    analog=[x for x in hist if feat is not None and x['features']==feat]
+    eu_counts=counts(analog,"eu")
+    us_counts={s:counts([r for r in hist if r['eu']==s],"us") for s in STATES}
+    pulse=d.get("w2_z") is not None and d["w2_z"]>=2 and d.get("vr_t",1)<.95
+    side="LOWER" if not pulse and d["mu_1h"]<0 and d.get("r_k",0)>=1.25 else "UPPER" if not pulse and d["mu_1h"]>0 and d.get("r_k",0)>=1.25 else "NEUTRAL" 
+    guard=str(d.get("v43_guard","UNVERIFIED"))
+    blocked=(a.get('in_eq_chop') is True or pulse) or (side=="LOWER" and guard in ("VETO_SHORT_LIMIT","SQUEEZE_BULL","VETO_LIMIT")) or (side=="UPPER" and guard in ("VETO_LONG_LIMIT","SQUEEZE_BEAR","VETO_LIMIT"))
+    pdh=a.get('pdh');pdl=a.get('pdl')
+    down=float(pdl) if pdl is not None and float(pdl)<lo else None
+    up=float(pdh) if pdh is not None and float(pdh)>hi else None
+    # London outcome observed only after complete London preparation/session window.
+    eu_now=None
+    if t0>=ny:
+        eu=contiguous_slice(f,a1,ny)
+        if eu is not None:eu_now=state_at(float(eu.close.iloc[-1]),lo,hi)
+    return dict(lo=lo,hi=hi,eq=eq,complete=complete,side=side,blocked=blocked,guard=guard,
+                event=event,pulse=pulse,eu_counts=eu_counts,us_counts=us_counts,num_days=len(hist),eu_now=eu_now,
+                down=down,up=up,times=(a0,a1,london,ny,end),position=state_at(d["price"],lo,hi))
+
+def _fmt(x):
+    return f"{x:,.2f}" if x is not None and math.isfinite(float(x)) else '—'
+
+def _count_text(c):
+    # Explicit observed sample counts; unvalidated frequencies never used to set bias.
+    n=c['n'];a=c['counts']
+    if not n:return "N/A · chưa có phiên đủ dữ liệu"
+    return f"{a['BELOW']} dưới / {a['INSIDE']} trong / {a['ABOVE']} trên · n={n}"
+
+def draw_session_card(d,f,outfile):
+    from zeus_amd_forward import forecast,draw_density,day_timeline
+    import matplotlib
+    matplotlib.use('Agg')
+    import matplotlib.pyplot as plt
+    from matplotlib.patches import FancyBboxPatch
+    p=build_session_plan(f,d);r=forecast(d);tl=day_timeline(d)
+    ink,mut,red,teal,gold,purp='#172635','#657484','#C43845','#0E8175','#A16B1C','#7663A2'
+    lo,hi,eq=p['lo'],p['hi'],p['eq'];a=d["amd_plan"];t0=tl['t0']; day=tl['day']
+    hv=lambda t:(t.to_pydatetime()-day).total_seconds()/3600
+    at,ae,lon,ny,end=[hv(t) for t in p['times']]
+    fig=plt.figure(figsize=(16,11),dpi=100,facecolor='white')
+    def ft(x,y,s,**kw):fig.text(x,y,s,color=kw.pop('color',ink),**kw)
+    def box(x,y,w,h,title,lines,color=ink):
+        fig.add_artist(FancyBboxPatch((x,y),w,h,transform=fig.transFigure,boxstyle="round,pad=.009,rounding_size=.012",fc='#F8FAFC',ec='#D9E1E8',lw=.9,zorder=-1))
+        ft(x+.013,y+h-.027,title,fontsize=12,color=color,weight='bold')
+        for j,s in enumerate(lines):ft(x+.013,y+h-.062-j*.029,s,fontsize=10,color=ink)
+    try:
+        ft(.05,.958,'Z E U S   /   Q U A N T   D E S K',fontsize=12,color=gold,weight='bold')
+        ft(.05,.914,'XAU/USD  |  AMD · Bản đồ quyết định theo phiên',fontsize=25,weight='bold')
+        ft(.05,.880,f"Twelve Data · M15 {d['timestamp_vn']} VN · Không phải OANDA",fontsize=12,color=mut)
+        ft(.95,.940,'WAIT',ha='right',fontsize=23,color=gold,weight='bold')
+        ft(.95,.905,_fmt(d['price'])+' USD/oz',ha='right',fontsize=16)
+        direction={'LOWER':'THIÊN GIẢM','UPPER':'THIÊN TĂNG','NEUTRAL':'TRUNG TÍNH'}[p['side']]
+        flag=' · GUARD KHÓA HƯỚNG' if p['blocked'] else ''
+        ft(.05,.840,f"{direction}{flag}  |  R_K {d['r_k']:.2f} · W₂ Z {_fmt(d.get('w2_z'))} · VR {_fmt(d.get('vr_t'))} · HTF {a.get('htf_zone','—')}",fontsize=12,color=red if p['side']=='LOWER' else teal if p['side']=='UPPER' else gold,weight='bold')
+        ax=fig.add_axes([.065,.445,.586,.342]);ax.set_title('01 / THỰC TẾ & MỐC QUAN SÁT',loc='left',fontsize=13,weight='bold')
+        for left,right,name,c in ((at,ae,'A · Á','#2563AD'),(ae,ny,'M · Âu / London',gold),(ny,24,'D · Mỹ',teal)):
+            ax.axvspan(left,right,alpha=.07,color=c)
+            ax.text((left+right)/2,.97,name,transform=ax.get_xaxis_transform(),ha='center',va='top',fontsize=9,color=c)
+        if lon>=tl['view_start']:
+            ax.axvline(lon,color=gold,ls=':',lw=1)
+        ax.axvline(ny,color=teal,ls=':',lw=1)
+        xs,ys=tl['actual'].T;ax.plot(xs,ys,color=ink,lw=2)
+        ax.axvline(t0,color=ink,lw=1);ax.scatter([t0],[ys[-1]],color=ink,s=25,zorder=5)
+        ax.text(t0,.84,' T₀',transform=ax.get_xaxis_transform(),fontsize=9,color=ink)
+        refs=[(a.get('pdh'),'PDH',mut),(hi,'BSL / Asia H',teal),(eq,'EQ',gold),(lo,'SSL / Asia L',red),(a.get('pdl'),'PDL',mut)]
+        for val,label,c in refs:
+            if val is None:continue
+            ax.axhline(val,color=c,lw=.9,ls=':',alpha=.85)
+            ax.annotate(f'{label}  {_fmt(val)}',(tl['view_start']+.1,val),xytext=(2,2),textcoords='offset points',fontsize=8,color=c,bbox=dict(fc='white',ec='none',alpha=.85,pad=1.))
+        # Two schematic routes between verified reference levels. Session
+        # x-placement illustrates sequencing only; it is never an event-time forecast.
+        if p['complete'] and t0<ny-.35:
+            x1=max(t0+.25,min(ny-.5,(max(t0,lon)+ny)/2))
+            x2=max(x1+.15,ny-.13);x3=23.45
+            lower=p['side']!='UPPER'
+            barrier=lo if lower else hi
+            ext=p['down'] if lower else p['up']
+            rebound=hi if lower else lo
+            extcol=red if lower else teal;retcol=teal if lower else red
+            ax.plot([t0,x1],[ys[-1],barrier],ls='--',color=mut,lw=1.5)
+            ax.scatter([x1],[barrier],s=30,facecolor='white',edgecolor=mut,zorder=5)
+            ax.annotate('Chờ phá / quét biên',(x1,barrier),xytext=(0,-14 if lower else 9),textcoords='offset points',ha='center',fontsize=8,color=mut,bbox=dict(fc='white',ec='none',alpha=.86))
+            if ext is not None:
+                ax.annotate('',xy=(x3,ext),xytext=(x1,barrier),arrowprops=dict(arrowstyle='-|>',ls='--',lw=2,color=extcol))
+                ax.text(x3,ext,' 1',va='center',ha='left',color=extcol,weight='bold',fontsize=10)
+            ax.plot([x1,x2],[barrier,eq],ls='--',color=retcol,lw=2)
+            ax.scatter([x2],[eq],s=25,marker='D',facecolor='white',edgecolor=retcol,zorder=5)
+            ax.annotate('',xy=(x3,rebound),xytext=(x2,eq),arrowprops=dict(arrowstyle='-|>',ls='--',lw=2,color=retcol))
+            ax.text(x3,rebound,' 2',va='center',ha='left',color=retcol,weight='bold',fontsize=10)
+            ax.annotate('MSS → EQ',(x2,eq),xytext=(2,8),textcoords='offset points',fontsize=8,color=retcol)
+        elif p['complete'] and t0>=ny and t0<23.6:
+            outcome=p['eu_now'];start=ys[-1]
+            if outcome=="BELOW":target=p['down'];col=red
+            elif outcome=="ABOVE":target=p['up'];col=teal
+            else:target=eq;col=gold
+            if target is not None:ax.annotate('',xy=(23.65,target),xytext=(t0,start),arrowprops=dict(arrowstyle='-|>',ls='--',lw=2,color=col))
+        ax.set_xlim(tl['view_start']-.1,24.1);ticks=np.arange(math.ceil(tl['view_start']/2)*2,25,2)
+        ax.set_xticks(ticks,[f'{h:02d}:00' for h in ticks]);ax.grid(alpha=.3);ax.tick_params(colors=mut,labelsize=9)
+        for sp in ax.spines.values():sp.set_color('#D9E1E8')
+        ft(.065,.416,'Nét đứt = luồng IF/THEN theo mốc giá · không dự báo giờ chạm',fontsize=9,color=mut)
+        den=fig.add_axes([.718,.445,.228,.342]);den.set_title('02 / PHÂN PHỐI MC CUỐI NGÀY',loc='left',fontsize=12,weight='bold')
+        draw_density(den,d,r,(gold,teal,red,purp,mut,ink))
+        ev=p['event'];event=f"{ev['event']}" + (f" · {ev['time']} · {_fmt(ev['level'])}" if ev['time'] else "")
+        ft(.055,.395,f"TRẠNG THÁI ĐÃ XÁC NHẬN: {event}    |    Guard: {p['guard']}",fontsize=11,weight='bold',color=gold)
+        ft(.95,.395,'Mẫu lịch sử: '+str(p['num_days'])+' ngày đầy đủ',ha='right',fontsize=10,color=mut)
+        # All levels conditional. Explicit market phase priority is not execution approval.
+        if p['complete']:
+            primary=f"Ưu tiên quan sát SSL {_fmt(lo)}" if p['side']=='LOWER' else f"Ưu tiên quan sát BSL {_fmt(hi)}" if p['side']=='UPPER' else "Chờ giá chạm một trong hai biên Á"
+            if p['blocked']:primary+=" · không đuổi/không mở lệnh"
+            if p['pulse']:primary="W₂ báo nén/mở rộng · chờ phá vỡ xác nhận"
+            eu_lines=[primary,f"1 ↓ 2 đóng ngoài SSL + retest giữ dưới → {_fmt(p['down'])} (PDL)",
+              f"2 ↑ Sweep SSL, reclaim + MSS tăng → EQ {_fmt(eq)}",
+              f"BSL sweep + MSS giảm → EQ {_fmt(eq)}; phá BSL → PDH {_fmt(p['up'])}"]
+            if p["side"]=="UPPER":
+                eu_lines=[primary,f"1 ↑ 2 đóng ngoài BSL + retest giữ trên → {_fmt(p['up'])} (PDH)",
+                  f"2 ↓ Sweep BSL, reclaim + MSS giảm → EQ {_fmt(eq)}",
+                  f"SSL sweep + MSS tăng → EQ {_fmt(eq)}; phá SSL → PDL {_fmt(p['down'])}"]
+            us_lines=[f"Âu giữ dưới SSL → quan sát PDL {_fmt(p['down'])}; hủy nếu reclaim SSL.",
+              f"Âu reclaim EQ {_fmt(eq)} + giữ trên → quan sát BSL {_fmt(hi)}.",
+              f"Âu giữ trên BSL → PDH {_fmt(p['up'])}; hủy nếu mất BSL.",
+              "Mỹ chỉ kích hoạt sau nến đóng/retest. Gate vẫn WAIT."]
+            if p['eu_now'] is not None:
+                state_label={'BELOW':'dưới SSL','ABOVE':'trên BSL','INSIDE':'trong biên Á'}[p['eu_now']]
+                us_lines[-1]=f"Âu đã đóng {state_label}; Mỹ vẫn cần retest. WAIT."
+        else:
+            eu_lines=["Biên Á chưa chốt / không đủ chuỗi nến.","Không coi biên tạm là sweep hoặc MSS hợp lệ.","Chờ chốt range; chưa lập mốc điều kiện.","WAIT."]
+            us_lines=["Chưa thể xác định cấu trúc Âu.","Chờ dữ liệu và đóng cửa xác nhận.","Không tạo Entry / SL / TP.","WAIT."]
+        box(.055,.18,.43,.17,f"03 / ÂU · London {int(lon):02d}:00 – NY {int(ny):02d}:00",eu_lines,red if p['side']=='LOWER' else teal)
+        box(.515,.18,.43,.17,f"04 / MỸ · New York {int(ny):02d}:00 – 24:00",us_lines,teal)
+        ft(.055,.141,'05 / ĐỐI CHỨNG LỊCH SỬ (cùng feed, không phải win rate)',fontsize=11,weight='bold')
+        ft(.055,.116,'Âu (cùng vị trí so EQ & dấu momentum 1h tại chốt Á): '+_count_text(p['eu_counts']),fontsize=9,color=mut)
+        ft(.055,.092,'Mỹ nếu Âu dưới SSL: '+_count_text(p['us_counts']['BELOW'])+'  |  nếu Âu trên BSL: '+_count_text(p['us_counts']['ABOVE']),fontsize=9,color=mut)
+        ft(.055,.067,'Mỹ nếu Âu trong range: '+_count_text(p['us_counts']['INSIDE'])+'  ·  Mẫu nhỏ, không dùng tần suất làm tín hiệu.',fontsize=9,color=mut)
+        ft(.055,.039,'MSS: đóng qua pivot đã xác nhận + thân ≥1,5× trung bình 20 thân trước. R_K/W₂/guard là bộ lọc trạng thái; MC chỉ đo phân phối. Không có kết quả OOS hoặc phiếu lệnh.',fontsize=9,color=mut)
+        fig.savefig(outfile,dpi=100,facecolor='white')
+    finally:plt.close(fig)
