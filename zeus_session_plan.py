@@ -147,7 +147,8 @@ def build_session_plan(f,d):
     if t0>=ny:
         eu=contiguous_slice(f,a1,ny)
         if eu is not None:eu_now=state_at(float(eu.close.iloc[-1]),lo,hi)
-    return dict(lo=lo,hi=hi,eq=eq,complete=complete,side=side,blocked=blocked,guard=guard,
+    watch=side if side!="NEUTRAL" else ("LOWER" if abs(d['price']-lo)<=abs(hi-d['price']) else "UPPER")
+    return dict(lo=lo,hi=hi,eq=eq,complete=complete,side=side,watch=watch,blocked=blocked,guard=guard,
                 event=event,pulse=pulse,eu_counts=eu_counts,us_counts=us_counts,num_days=len(hist),eu_now=eu_now,
                 down=down,up=up,times=(a0,a1,london,ny,end),position=state_at(d["price"],lo,hi))
 
@@ -206,7 +207,7 @@ def draw_session_card(d,f,outfile):
         if p['complete'] and t0<ny-.35:
             x1=max(t0+.25,min(ny-.5,(max(t0,lon)+ny)/2))
             x2=max(x1+.15,ny-.13);x3=23.45
-            lower=p['side']!='UPPER'
+            lower=p['watch']=='LOWER'
             barrier=lo if lower else hi
             ext=p['down'] if lower else p['up']
             rebound=hi if lower else lo
@@ -236,16 +237,16 @@ def draw_session_card(d,f,outfile):
         draw_density(den,d,r,(gold,teal,red,purp,mut,ink))
         ev=p['event'];event=f"{ev['event']}" + (f" · {ev['time']} · {_fmt(ev['level'])}" if ev['time'] else "")
         ft(.055,.395,f"TRẠNG THÁI ĐÃ XÁC NHẬN: {event}    |    Guard: {p['guard']}",fontsize=11,weight='bold',color=gold)
-        ft(.95,.395,'Mẫu lịch sử: '+str(p['num_days'])+' ngày đầy đủ',ha='right',fontsize=10,color=mut)
+        ft(.95,.382,'Mẫu lịch sử: '+str(p['num_days'])+' ngày đầy đủ',ha='right',fontsize=10,color=mut)
         # All levels conditional. Explicit market phase priority is not execution approval.
         if p['complete']:
-            primary=f"Ưu tiên quan sát SSL {_fmt(lo)}" if p['side']=='LOWER' else f"Ưu tiên quan sát BSL {_fmt(hi)}" if p['side']=='UPPER' else "Chờ giá chạm một trong hai biên Á"
+            primary=f"Ưu tiên quan sát SSL {_fmt(lo)}" if p['side']=='LOWER' else f"Ưu tiên quan sát BSL {_fmt(hi)}" if p['side']=='UPPER' else f"Trung tính · biên gần nhất {'SSL '+_fmt(lo) if p['watch']=='LOWER' else 'BSL '+_fmt(hi)}; chờ xác nhận"
             if p['blocked']:primary+=" · không đuổi/không mở lệnh"
             if p['pulse']:primary="W₂ báo nén/mở rộng · chờ phá vỡ xác nhận"
             eu_lines=[primary,f"1 ↓ 2 đóng ngoài SSL + retest giữ dưới → {_fmt(p['down'])} (PDL)",
               f"2 ↑ Sweep SSL, reclaim + MSS tăng → EQ {_fmt(eq)}",
               f"BSL sweep + MSS giảm → EQ {_fmt(eq)}; phá BSL → PDH {_fmt(p['up'])}"]
-            if p["side"]=="UPPER":
+            if p["watch"]=="UPPER":
                 eu_lines=[primary,f"1 ↑ 2 đóng ngoài BSL + retest giữ trên → {_fmt(p['up'])} (PDH)",
                   f"2 ↓ Sweep BSL, reclaim + MSS giảm → EQ {_fmt(eq)}",
                   f"SSL sweep + MSS tăng → EQ {_fmt(eq)}; phá SSL → PDL {_fmt(p['down'])}"]
