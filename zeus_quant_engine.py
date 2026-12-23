@@ -82,7 +82,7 @@ def gamma_info(symbol, price, t):
         g=float(r["gamma_flip"]); c=float(r["call_wall"]); p=float(r["put_wall"])
         if not (0<p<g<c<1e10): raise ValueError
         label="Cũ / chưa tới thời điểm tham chiếu" if stale else "+GEX (phía trên Flip)" if price>=g else "-GEX (phía dưới Flip)"
-        return dict(gex_regime=label,gamma_flip=g,call_wall=c,put_wall=p,gamma_source=r["source"],gamma_as_of=r["as_of"],gamma_stale=stale,gamma_instrument=r.get("instrument"))
+        return dict(gex_regime=label,gamma_flip=g,call_wall=c,put_wall=p,gamma_source=r["source"],gamma_as_of=r["as_of"],gamma_stale=stale,gamma_units=r.get("units"),gamma_instrument=r.get("instrument"))
     except (ValueError,TypeError,KeyError,OverflowError):
         return dict(gex_regime="N/A",gamma_flip=None,call_wall=None,put_wall=None)
 
@@ -159,7 +159,7 @@ def _okx_page(path, **params):
 
 def get_okx():
     raw=_okx_page("candles",limit=300)
-    for i in range(3):
+    for i in range(8):
         last=min(int(r[0]) for r in raw)
         page=_okx_page("history-candles",limit=100,after=last)
         new=[r for r in page if int(r[0])<last]
@@ -284,6 +284,9 @@ def scan_one(sym,f,t):
     if sym=="BTCUSD" and gaps:
         raise ValueError("Chuỗi M15 OKX không liên tục.")
     d=diagnostics(f,sym)
+    from zeus_context import describe
+    d["context"] = describe(f,d)
+    d["bar_phase"] = amd_clock(f.index[-1])["amd_phase"]
     q,s=simulate(d["price"],d["mu_1h"],d["sigma_1h"])
     bar=f.index[-1].to_pydatetime(); age=(t-bar).total_seconds()
     stale=age>20*60
@@ -393,7 +396,7 @@ def run_cycle(*,uploads=None,live_okx=True,force_briefing=False,offline=False):
                 if mode!="LIVE_API":
                     d.update(action_gate="WAIT",reason="Nguồn thay thế / CSV chỉ để nghiên cứu, không xác nhận lệnh trên venue chuẩn.",pre_expansion=False)
                 # Gamma values are valid only for the exact series and price units.
-                if mode!="LIVE_API" or d.get("gamma_instrument")!="BTC-USDT-SWAP" or d.get("gamma_stale") is not False:
+                if mode!="LIVE_API" or d.get("gamma_units")!="USDT" or d.get("gamma_instrument")!="BTC-USDT-SWAP" or d.get("gamma_stale") is not False:
                     d.update(gex_regime="N/A · chưa khớp nguồn",gamma_flip=None,call_wall=None,put_wall=None,gamma_wall_guard="UNVERIFIED")
                 d["gate_checks"]=gate_checks(d)
                 if not offline:
@@ -422,3 +425,4 @@ if __name__=="__main__":
         result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.discover(str(ROOT/"tests"),pattern="test_zeus_math.py"))
         raise SystemExit(0 if result.wasSuccessful() else 1)
     print(json.dumps(run_cycle(offline=args.offline),ensure_ascii=False,indent=2))
+

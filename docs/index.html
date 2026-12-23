@@ -25,6 +25,16 @@ function gate(d,scanned,now=Date.now()){
 function card(sym,d,updated){
  const {g,p,note}=gate(d,updated),a=node("article",undefined,"card"),h=node("div",undefined,"heading"),dl=node("dl"),mc=node("section",undefined,"mc");
  h.append(node("h3",sym),node("span",g,"badge "+g));a.append(h,node("p",fmt(d.price),"price"),node("p","Nguồn: "+txt(d.source)+" · "+txt(d.data_mode,"NO FEED"),"meta muted"),node("p","Nến cuối đã đóng: "+date(d.closed_at),"meta muted"));
+ const ctx=d.context;
+ if(ctx && num(ctx.score) && num(ctx.speed_pct)){
+   for(const [label,value,color] of [
+     [txt(ctx.bias)+" · "+fmt(ctx.score)+" / ±100",(100+ctx.score)/2,ctx.score<0?"#fb7185":"#2dd4bf"],
+     [txt(ctx.rhythm)+" · P"+fmt(ctx.speed_pct)+" / 96 nến",ctx.speed_pct,"#60a5fa"]]){
+     const bar=node("progress");bar.max=100;bar.value=value;bar.style.cssText="width:100%;accent-color:"+color;
+     bar.setAttribute("aria-label",label);a.append(node("p",label),bar)
+   }
+   a.append(node("small","Bias 0 ở giữa · Tốc độ theo phân vị · Không phải xác suất thắng","muted"))
+ }
  for(const [key,v] of [["Dual-H · R_K",fmt(d.r_k)+" · "+txt(d.regime)],["Wasserstein-2",fmt(d.w2_z)+" · VR "+fmt(d.vr_t)],["Phase Guard",txt(d.v43_guard)],["Options Gamma",txt(d.gex_regime)+" · Flip "+fmt(d.gamma_flip)],["WKB SL*",num(d.wkb_reject_pct)?fmt(d.wkb_reject_pct)+"%":"—"],["EV_eff / Stress LCB",fmt(d.ev_eff)+" / "+fmt(d.stress_lcb)+" R"]]){const m=node("div");m.append(node("dt",key),node("dd",v));dl.append(m)}
  mc.append(node("strong","Phân vị giá Monte Carlo"+(num(d.mc_horizon_hours)?" · "+fmt(d.mc_horizon_hours)+"h":"")));
  for(const [label,prefix] of [["Cơ sở","mc_"],["Stress","mc_stress_"]]){
@@ -40,3 +50,4 @@ async function get(file,kind){const r=await fetch(file,{cache:"no-store",signal:
 async function load(){if(busy)return;busy=true;$("reload").disabled=true;try{const [s,h]=await Promise.allSettled([get("./zeus_radar_state.json","json"),get("./signal_history.jsonl","text")]);snap=s.status==="fulfilled"&&s.value?.assets&&typeof s.value.assets==="object"?s.value:null;$("status").textContent=snap?"Tự đọc bản quét mỗi 60 giây. Nút tải không kích hoạt engine.":"Không đọc được bản quét. Radar chuyển WAIT.";const rows=[];if(h.status==="fulfilled")for(const line of h.value.split("\n").slice(-501).reverse()){if(rows.length>=50)break;try{const d=JSON.parse(line);if(!syms.includes(d.symbol)||!["PASS_LONG","PASS_SHORT","PRE_EXPANSION"].includes(d.action_gate))continue;const row=node("tr");for(const v of [date(d.closed_at||d.timestamp),d.symbol,d.action_gate,fmt(d.r_k),fmt(d.w2_z),fmt(d.ev_eff)])row.append(node("td",v));rows.push(row)}catch{}}$("rows").replaceChildren(...rows);$("hs").textContent=h.status!=="fulfilled"?"Không đọc được nhật ký.":rows.length?"Tối đa 50 tín hiệu gần nhất.":"Chưa có tín hiệu được ghi nhận."}finally{render();busy=false;$("reload").disabled=false}}
 $("reload").addEventListener("click",load);clock();render();load();setInterval(clock,1000);setInterval(load,60000);setInterval(render,15000);
 </script></html>
+
