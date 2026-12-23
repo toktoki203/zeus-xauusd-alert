@@ -438,7 +438,7 @@ def run_cycle(*,uploads=None,live_okx=True,force_briefing=False,offline=False):
                         from zeus_amd_forward import render_forward
                         dest=OUT/"snapshots"/(sym+"_amd_latest.png")
                         try:
-                            forward=render_forward(d,dest)
+                            forward=render_forward(d,dest,f=f)
                         except (ValueError,OSError,ImportError,ArithmeticError):
                             forward=False
                         if not forward:
