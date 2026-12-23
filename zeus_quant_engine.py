@@ -435,6 +435,8 @@ def run_cycle(*,uploads=None,live_okx=True,force_briefing=False,offline=False):
                 values={"source":d["execution_source_verified"],"fresh":d["age_minutes"],"rk":d["r_k"],"wkb":d.get("wkb_reject_pct"),"rr":d.get("rr_net"),"ev":d.get("ev_eff"),"stress":d.get("stress_lcb"),"guard":d.get("v43_guard"),"gamma":d.get("gamma_wall_guard"),"side":d.get("side")}
                 d["rule_matrix"]=[{"rule":k,"status":"PASS" if ok else "BLOCK","value":values[k],"threshold":criteria[k]} for k,ok in d["gate_checks"].items()]
                 d["rule_matrix"].append({"rule":"HTF EQ chop","status":"BLOCK" if d["amd_plan"]["in_eq_chop"] else "UNVERIFIED" if d["amd_plan"]["htf_pos_pct"] is None else "CONTEXT","value":d["amd_plan"]["htf_zone"]})
+                from zeus_v6_tactical import attach_v6_plan
+                attach_v6_plan(d, f, sym, t, data_dir=DATA, offline=offline)
                 if not offline:
                     from zeus_amd_snapshot import render_snapshot
                     try:

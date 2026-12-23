@@ -183,12 +183,30 @@ def draw_session_card(d,f,outfile):
         ft(.05,.958,'Z E U S   /   Q U A N T   D E S K',fontsize=12,color=gold,weight='bold')
         ft(.05,.914,'XAU/USD  |  AMD · Bản đồ quyết định theo phiên',fontsize=25,weight='bold')
         ft(.05,.880,f"Twelve Data · M15 {d['timestamp_vn']} VN · Không phải OANDA",fontsize=12,color=mut)
-        ft(.95,.940,'WAIT',ha='right',fontsize=23,color=gold,weight='bold')
+        v6=d.get("v6_plan") if isinstance(d.get("v6_plan"),dict) else None
+        v6a=d.get("v6_active") if isinstance(d.get("v6_active"),dict) else None
+        s_v6=v6.get("setup") if (v6 and v6.get("status") in ("SIGNAL_BUY","SIGNAL_SELL") and isinstance(v6.get("setup"),dict)) else None
+        ov=v6a if v6a else s_v6
+        if v6a:
+            badge='SWING HOLD' if v6a.get('state')=='SWING_HOLD' else f"{v6a.get('state','ACTIVE')} · {v6a.get('side','')}"
+            bcol=teal if v6a.get('side')=='BUY' else red
+        elif s_v6:
+            badge=f"{s_v6['side']} · v6.0"
+            bcol=teal if s_v6['side']=='BUY' else red
+        elif v6 and v6.get('status')=='BLOCKED':
+            badge='BLOCKED'
+            bcol=red
+        else:
+            badge='WAIT'
+            bcol=gold
+        ft(.95,.940,badge,ha='right',fontsize=22,color=bcol,weight='bold')
         ft(.95,.905,_fmt(d['price'])+' USD/oz',ha='right',fontsize=16)
         direction={'LOWER':'THIÊN GIẢM','UPPER':'THIÊN TĂNG','NEUTRAL':'TRUNG TÍNH'}[p['side']]
         if a.get('scenario_type')=='MEAN_REVERSION_RANGE':direction='HỒI BIÊN VỀ OB'
-        flag=' · GUARD KHÓA HƯỚNG' if p['blocked'] else ''
-        ft(.05,.840,f"{direction}{flag}  |  R_K {d['r_k']:.4f} · W₂ Z {_fmt(d.get('w2_z'))} · VR {_fmt(d.get('vr_t'))} · HTF {a.get('htf_zone','—')}",fontsize=12,color=red if p['side']=='LOWER' else teal if p['side']=='UPPER' else gold,weight='bold')
+        if s_v6:direction=f"v6.0 {'MUA' if s_v6['side']=='BUY' else 'BÁN'} · {v6.get('regime','')}"
+        flag=' · GUARD KHÓA HƯỚNG' if (p['blocked'] and not s_v6) else ''
+        extra_v6=f" · ER {v6['wavelet_er']:.2f} · VR₂ {v6['vr2']:.2f}" if (v6 and 'wavelet_er' in v6) else ''
+        ft(.05,.840,f"{direction}{flag}  |  R_K {d['r_k']:.4f} · W₂ Z {_fmt(d.get('w2_z'))} · VR {_fmt(d.get('vr_t'))}{extra_v6} · HTF {a.get('htf_zone','—')}",fontsize=11.5,color=bcol if (s_v6 or v6a) else (red if p['side']=='LOWER' else teal if p['side']=='UPPER' else gold),weight='bold')
         ax=fig.add_axes([.065,.445,.586,.342]);ax.set_title('01 / THỰC TẾ & MỐC QUAN SÁT',loc='left',fontsize=13,weight='bold')
         for left,right,name,c in ((at,ae,'A · Á','#2563AD'),(ae,ny,'M · Âu / London',gold),(ny,24,'D · Mỹ',teal)):
             ax.axvspan(left,right,alpha=.07,color=c)
@@ -231,6 +249,24 @@ def draw_session_card(d,f,outfile):
                     ax.update_datalim([(endx,dest)])
                     ax.annotate('',xy=(endx,dest),xytext=(touch,mid),arrowprops=style)
                     ax.annotate(f'Đích D  {_fmt(dest)}',(endx,dest),xytext=(-4,0),ha='right',va='center',textcoords='offset points',fontsize=9,weight='bold',color=color)
+        if ov and all(ov.get(k) is not None for k in ('entry','sl','tp1','tp2')):
+            ez=ov.get('entry_zone')
+            if isinstance(ez,(list,tuple)) and len(ez)==2:
+                ax.fill_between([t0,24],float(ez[0]),float(ez[1]),color='#2563EB',alpha=.12,zorder=2)
+            lvls=[(float(ov['entry']),f"IN {_fmt(ov['entry'])} ({ov.get('zone_tag','v6')})",'#B45309','-'),
+                  (float(ov['sl']),f"SL* {_fmt(ov['sl'])}",red,'--'),
+                  (float(ov['tp1']),f"TP1 {_fmt(ov['tp1'])}",'#0284C7','--'),
+                  (float(ov['tp2']),f"TP2 {_fmt(ov['tp2'])}",teal,'--')]
+            for val,_,_,_ in lvls:ax.update_datalim([(t0,val),(24.0,val)])
+            vals_y=[v for v,_,_,_ in lvls]+[float(actual.high.max()) if not actual.empty else d['price'],float(actual.low.min()) if not actual.empty else d['price']]
+            gap=max((max(vals_y)-min(vals_y))*.068,.6)
+            last_y=None
+            x_tag=max(tl['view_start']+.35,t0-(24-tl['view_start'])*.02)
+            for val,lbl,col_l,ls_l in sorted(lvls,key=lambda item:item[0]):
+                ax.hlines(val,t0,24,colors=col_l,linestyles=ls_l,linewidth=1.5,zorder=5)
+                y_pos=val if last_y is None else max(val,last_y+gap)
+                last_y=y_pos
+                ax.annotate(lbl,(t0,val),xytext=(x_tag,y_pos),textcoords='data',ha='right' if t0>tl['view_start']+4 else 'left',va='center',fontsize=7.8,weight='bold',color=col_l,bbox=dict(fc='white',ec=col_l,alpha=.92,boxstyle='round,pad=.16'),arrowprops=dict(arrowstyle='-',color=col_l,lw=.6) if abs(y_pos-val)>1e-4 else None,zorder=8)
         ax.margins(y=.19)
         ax.set_xlim(tl['view_start']-.1,24.1);ticks=np.arange(math.ceil(tl['view_start']/2)*2,25,2)
         ax.set_xticks(ticks,[f'{h:02d}:00' for h in ticks]);ax.grid(alpha=.3);ax.tick_params(colors=mut,labelsize=9)
@@ -242,12 +278,13 @@ def draw_session_card(d,f,outfile):
         den=fig.add_axes([.718,.445,.228,.342]);den.set_title('02 / PHÂN PHỐI MC CUỐI NGÀY',loc='left',fontsize=12,weight='bold')
         draw_density(den,d,r,(gold,teal,red,purp,mut,ink))
         ev=p['event'];event=f"{ev['event']}" + (f" · {ev['time']} · {_fmt(ev['level'])}" if ev['time'] else "")
-        ft(.055,.395,f"TRẠNG THÁI ĐÃ XÁC NHẬN: {event}    |    Guard: {p['guard']}",fontsize=11,weight='bold',color=gold)
+        v6_tag=f"  |  v6.0: {v6['regime']}" if v6 else ""
+        ft(.055,.395,f"TRẠNG THÁI ĐÃ XÁC NHẬN: {event}{v6_tag}    |    Guard: {p['guard']}",fontsize=11,weight='bold',color=bcol if (s_v6 or v6a) else gold)
         ft(.95,.395,'Mẫu lịch sử: '+str(p['num_days'])+' ngày đầy đủ',ha='right',fontsize=10,color=mut)
         # All levels conditional. Explicit market phase priority is not execution approval.
         if p['complete']:
             primary=f"Ưu tiên quan sát SSL {_fmt(lo)}" if p['side']=='LOWER' else f"Ưu tiên quan sát BSL {_fmt(hi)}" if p['side']=='UPPER' else "Chờ giá chạm một trong hai biên Á"
-            if p['blocked']:primary+=" · không đuổi/không mở lệnh"
+            if p['blocked'] and not s_v6:primary+=" · không đuổi/không mở lệnh"
             if p['pulse']:primary="W₂ báo nén/mở rộng · chờ phá vỡ xác nhận"
             eu_lines=[primary,f"1 ↓ 2 đóng ngoài SSL + retest giữ dưới → {_fmt(p['down'])} (PDL)",
               f"2 ↑ Sweep SSL, reclaim + MSS tăng → EQ {_fmt(eq)}",
@@ -259,20 +296,37 @@ def draw_session_card(d,f,outfile):
             us_lines=[f"Âu giữ dưới SSL → quan sát PDL {_fmt(p['down'])}; hủy nếu reclaim SSL.",
               f"Âu reclaim EQ {_fmt(eq)} + giữ trên → quan sát BSL {_fmt(hi)}.",
               f"Âu giữ trên BSL → PDH {_fmt(p['up'])}; hủy nếu mất BSL.",
-              "Mỹ chỉ kích hoạt sau nến đóng/retest. Gate vẫn WAIT."]
+              "Mỹ chỉ kích hoạt sau nến đóng/retest." if ov else "Mỹ chỉ kích hoạt sau nến đóng/retest. Gate vẫn WAIT."]
             if p['eu_now'] is not None:
                 state_label={'BELOW':'dưới SSL','ABOVE':'trên BSL','INSIDE':'trong biên Á'}[p['eu_now']]
-                us_lines[-1]=f"Âu đã đóng {state_label}; Mỹ vẫn cần retest. WAIT."
+                us_lines[-1]=f"Âu đã đóng {state_label}; Mỹ quản trị theo v6.0." if ov else f"Âu đã đóng {state_label}; Mỹ vẫn cần retest. WAIT."
         else:
-            eu_lines=["Biên Á chưa chốt / không đủ chuỗi nến.","Không coi biên tạm là sweep hoặc MSS hợp lệ.","Chờ chốt range; chưa lập mốc điều kiện.","WAIT."]
-            us_lines=["Chưa thể xác định cấu trúc Âu.","Chờ dữ liệu và đóng cửa xác nhận.","Không tạo Entry / SL / TP.","WAIT."]
-        if a.get("scenario_type")=="MEAN_REVERSION_RANGE":
+            eu_lines=["Biên Á chưa chốt (hiển thị biên Á tạm tính)." if not ov else f"Biên Á tạm tính {_fmt(lo)}–{_fmt(hi)} · áp dụng bộ lọc v6.0.",
+              f"BSL/SSL 24h: {_fmt(v6['pool_hi'])} / {_fmt(v6['pool_lo'])}" if v6 else "Không coi biên tạm là sweep hoặc MSS hợp lệ.",
+              f"Canh BUY > {_fmt(v6.get('watch_buy_above'))} | SELL < {_fmt(v6.get('watch_sell_below'))}" if (v6 and 'watch_buy_above' in v6) else "Chờ chốt range; chưa lập mốc điều kiện.",
+              "Theo dõi Sweep + MSB hoặc Expansion ER ≥ 0.35." if v6 else "WAIT."]
+            us_lines=["Chuẩn bị cấu trúc cho phiên Âu & Mỹ.",
+              "Yêu cầu nến đóng M15+H1 đồng pha hoặc Sweep+MSB.",
+              "Không DCA, giữ duy nhất 1 mốc SL* Anti-Sweep.",
+              "Quản lý tự động: TP1 40%→BE, TP2 Swing / Bounce."]
+        if ov and all(ov.get(k) is not None for k in ('entry','sl','tp1','tp2')):
+            st_lbl=ov.get('state','SETUP')
+            eu_lines[0]=f"v6.0 {ov['side']} [{st_lbl}] · Vào {_fmt(ov['entry'])} ({ov.get('zone_tag','EMA')})"
+            eu_lines[1]=f"SL* cố định {_fmt(ov['sl'])} (WKB {ov.get('wkb_reject_pct',0):.0f}% · R:R 1:{ov.get('rr_net',0):.2f})"
+            us_lines[0]=f"TP1 {_fmt(ov['tp1'])} (chốt 40% → dời SL về BE+0.1R)"
+            us_lines[1]=f"TP2 {_fmt(ov['tp2'])} (Cổng Swing Hold ER≥0.38 hoặc Bounce thoát)"
+        elif a.get("scenario_type")=="MEAN_REVERSION_RANGE":
             eu_lines[0]="Kịch bản chính dừng tại OB. Các điều kiện đánh giá lại"
             us_lines[0]="Chưa chiếu tiếp đến D. Đánh giá lại khi có nến mới."
-        box(.055,.18,.43,.17,f"03 / ÂU · London {int(lon):02d}:00 – NY {int(ny):02d}:00",eu_lines,red if p['side']=='LOWER' else teal)
+        box(.055,.18,.43,.17,f"03 / ÂU · London {int(lon):02d}:00 – NY {int(ny):02d}:00",eu_lines,red if (ov and ov.get('side')=='SELL') or (not ov and p['side']=='LOWER') else teal)
         box(.515,.18,.43,.17,f"04 / MỸ · New York {int(ny):02d}:00 – 24:00",us_lines,teal)
-        ft(.055,.13,'PHÂN TÍCH THỰC CHIẾN    /    '+a.get('plan_summary','WAIT'),fontsize=11,weight='bold',color=ink)
+        sum_txt=a.get('plan_summary','WAIT')
+        if ov:
+            sum_txt=f"v6.0 {ov['side']} [{ov.get('state','SIGNAL')}] IN {_fmt(ov['entry'])} | SL* {_fmt(ov['sl'])} | TP1 {_fmt(ov['tp1'])} | TP2 {_fmt(ov['tp2'])} · MC Fill {ov.get('mc_fill_pct',0):.0f}%"
+        ft(.055,.13,'PHÂN TÍCH THỰC CHIẾN    /    '+sum_txt,fontsize=11,weight='bold',color=ink)
         ft(.055,.091,'Đối chiếu Âu  ·  '+_count_text(p['eu_counts'])+'     |     Mỹ sau Âu trong biên  ·  '+_count_text(p['us_counts']['INSIDE']),fontsize=10,color=mut)
-        ft(.055,.049,'OU p từ hồi quy 48 nến H1, chỉ dùng chọn kịch bản. Đích D là mốc mô hình. Mật độ từ 60.000 quỹ đạo đến 24:00 VN. WAIT · Chưa xác nhận lệnh.',fontsize=10,color=mut)
+        foot_note=('Mô hình v6.0 Quantum-SMC (0.01 lot = 1 oz, phí 0.6$). Dữ liệu Twelve Data không phải OANDA; 60k MC tới 24:00 VN.'
+                   if (v6 or ov) else 'OU p từ hồi quy 48 nến H1, chỉ dùng chọn kịch bản. Đích D là mốc mô hình. Mật độ từ 60.000 quỹ đạo đến 24:00 VN. WAIT · Chưa xác nhận lệnh.')
+        ft(.055,.049,foot_note,fontsize=10,color=mut)
         fig.savefig(outfile,dpi=100,facecolor='white')
     finally:plt.close(fig)

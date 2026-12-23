@@ -181,6 +181,8 @@ def make_plan(snap,previous,now,bootstrap=False,allow_daily=True):
         if d.get("action_gate")=="PRE_EXPANSION":
             add(f"{sym}:PRE_EXPANSION",caption(sym,d,"PRE_EXPANSION",now),image=image)
         # No PASS dispatch unless actual live execution has been independently calibrated.
+    from zeus_v6_tactical import enhance_notify_plan
+    output,reserve=enhance_notify_plan(snap,previous,now,output,reserve,bootstrap=bootstrap,allow_daily=allow_daily)
     return output,reserve
 
 def send_plan(msgs,token,chat):

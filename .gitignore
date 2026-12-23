@@ -6,3 +6,7 @@ __pycache__/
 .venv/
 data/*.csv
 data/telegram_delivery.json
+data/active_setups.json
+data/amd_snapshot.png
+data/amd_state.json
+data/daily/

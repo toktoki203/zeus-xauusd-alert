@@ -62,12 +62,30 @@ jobs:
           python-version: '3.11'
           cache: pip
       - run: pip install -r requirements.txt
+      - name: Restore v6 setup tracker state
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            data/active_setups.json
+            data/daily/
+          key: zeus-v6-tracker-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            zeus-v6-tracker-v1-
       - name: Scan (no order execution)
         id: scan
         env:
           TWELVE_DATA_API_KEY: ${{ secrets.TWELVE_DATA_API_KEY || secrets.TWELVEDATA_API_KEY }}
           ZEUS_ENABLE_PROXY: ${{ vars.ZEUS_ENABLE_PROXY }}
         run: python zeus_quant_engine.py --once > /dev/null
+      - name: Save v6 setup tracker state
+        if: steps.scan.outcome == 'success' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            data/active_setups.json
+            data/daily/
+          key: zeus-v6-tracker-v1-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Private run artifact
         uses: actions/upload-artifact@v4
         with:
@@ -86,10 +104,11 @@ jobs:
           s=json.loads(Path("docs/zeus_radar_state.json").read_text())
           print("### ZEUS research radar — no orders")
           print("Scan:", s.get("updated_at"))
-          print("| Asset | Source | Mode | Gate | Closed | Snapshot |")
-          print("|---|---|---|---|---|---|")
+          print("| Asset | Source | Mode | Gate | v6.0 | Closed | Snapshot |")
+          print("|---|---|---|---|---|---|---|")
           for k,d in s.get("assets",{}).items():
-              print("|"+"|".join(str(x or "—").replace("|","/").replace("\n"," ") for x in (k,d.get("source"),d.get("data_mode"),d.get("action_gate"),d.get("closed_at"),d.get("snapshot_image")))+"|")
+              v6=(d.get("v6_plan") or {}).get("status","—")
+              print("|"+"|".join(str(x or "—").replace("|","/").replace("\n"," ") for x in (k,d.get("source"),d.get("data_mode"),d.get("action_gate"),v6,d.get("closed_at"),d.get("snapshot_image")))+"|")
           PY
 
       - name: Restore private delivery reservations

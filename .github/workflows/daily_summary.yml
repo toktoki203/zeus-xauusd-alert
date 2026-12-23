@@ -21,18 +21,28 @@ jobs:
           python-version: '3.11'
 
       - name: Install dependencies
-        run: pip install --no-cache-dir numpy pandas requests yfinance
+        run: pip install --no-cache-dir -r requirements.txt
+
+      - name: Restore v6 daily trade logs
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            data/active_setups.json
+            data/daily/
+          key: zeus-v6-tracker-v1-daily-${{ github.run_id }}
+          restore-keys: |
+            zeus-v6-tracker-v1-
 
       - name: Run Daily Summary & Send Telegram Dashboard
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
+          TWELVEDATA_API_KEY: ${{ secrets.TWELVE_DATA_API_KEY || secrets.TWELVEDATA_API_KEY }}
         run: python daily_summary_bot.py
 
       - name: Upload Daily CSV Backlog Artifact
         uses: actions/upload-artifact@v4
         with:
           name: zeus-daily-csv-backlog
-          path: data/daily/*_zeus_daily_summary.csv
+          path: data/daily/*.csv
           retention-days: 90
