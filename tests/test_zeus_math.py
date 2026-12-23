@@ -1,3 +1,4 @@
+from datetime import timedelta
 import unittest,sys,tempfile
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
@@ -152,3 +153,35 @@ class AdvancedDiagnosticsTests(unittest.TestCase):
                 self.assertIsNone(a["liquidity_map"]["vpoc"])
                 self.assertIsNone(a["entry"])
                 self.assertTrue(a["rule_matrix"])
+
+class TelegramMigrationTests(unittest.TestCase):
+    def test_bootstrap_only_once_and_alternate_is_not_signal(self):
+        from zeus_notify import make_plan
+        t=pd.Timestamp("2026-12-23T05:30Z").to_pydatetime()
+        s={"assets":{"XAUUSD":{"action_gate":"WAIT","source":"Twelve Data XAU/USD","data_mode":"ALTERNATE","stale":False,"closed_at":"2026-12-23T05:30Z","snapshot_image":"snapshots/XAUUSD_amd_latest.png"},"BTCUSD":{"action_gate":"PRE_EXPANSION","source":"spot","data_mode":"ALTERNATE","stale":False,"closed_at":"2026-12-23T05:30Z"}}}
+        a,r=make_plan(s,{},t,True)
+        self.assertEqual(len(a),1);self.assertEqual(a[0]["image"],"snapshots/XAUUSD_amd_latest.png")
+        self.assertIn("không phải tín hiệu",a[0]["caption"])
+        self.assertEqual(make_plan(s,r,t,True)[0],[])
+    def test_live_pre_expansion_cooldown_and_no_pass(self):
+        from zeus_notify import make_plan
+        t=pd.Timestamp("2026-12-23T05:30Z").to_pydatetime()
+        d=dict(action_gate="PRE_EXPANSION",data_mode="LIVE_API",stale=False,closed_at=t.isoformat())
+        s={"assets":{"BTCUSD":d}}
+        a,r=make_plan(s,{},t);self.assertEqual(len(a),1)
+        later=t+timedelta(minutes=30);d["closed_at"]=later.isoformat()
+        self.assertEqual(make_plan(s,r,later)[0],[])
+        later=t+timedelta(hours=1);d["closed_at"]=later.isoformat()
+        self.assertEqual(len(make_plan(s,r,later)[0]),1)
+        d["action_gate"]="PASS_LONG";self.assertEqual(make_plan(s,r,later)[0],[])
+    def test_mock_api_confirmation(self):
+        from zeus_notify import send_plan
+        from unittest.mock import Mock
+        response=Mock(status_code=200);response.json.return_value={"ok":True,"result":{"message_id":123}}
+        with patch("zeus_notify.requests.post",return_value=response) as post:
+            send_plan([{"caption":"fixture","image":None}],"TEST_TOKEN","TEST_CHAT")
+            self.assertEqual(post.call_count,1)
+        response.json.return_value={"ok":True,"result":{}}
+        with patch("zeus_notify.requests.post",return_value=response) as post:
+            with self.assertRaises(SystemExit):send_plan([{"caption":"fixture","image":None}],"TEST_TOKEN","TEST_CHAT")
+            self.assertEqual(post.call_count,1)

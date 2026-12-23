@@ -3,6 +3,16 @@ on:
   schedule:
     - cron: '*/30 * * * *'
   workflow_dispatch:
+  workflow_call:
+    secrets:
+      TELEGRAM_BOT_TOKEN:
+        required: true
+      TELEGRAM_CHAT_ID:
+        required: true
+      TWELVE_DATA_API_KEY:
+        required: false
+      TWELVEDATA_API_KEY:
+        required: false
   push:
     branches: [main]
     paths:
@@ -24,7 +34,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   validate:
-    if: github.event_name != 'schedule'
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -71,7 +81,7 @@ jobs:
           import json
           from pathlib import Path
           s=json.loads(Path("docs/zeus_radar_state.json").read_text())
-          print("### Shadow radar — no Telegram / no orders")
+          print("### ZEUS research radar — no orders")
           print("Scan:", s.get("updated_at"))
           print("| Asset | Source | Mode | Gate | Closed | Snapshot |")
           print("|---|---|---|---|---|---|")
@@ -79,3 +89,37 @@ jobs:
               print("|"+"|".join(str(x or "—").replace("|","/").replace("\n"," ") for x in (k,d.get("source"),d.get("data_mode"),d.get("action_gate"),d.get("closed_at"),d.get("snapshot_image")))+"|")
           PY
 
+      - name: Restore private delivery reservations
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/restore@v4
+        with:
+          path: data/telegram_delivery.json
+          key: zeus-v43-delivery-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            zeus-v43-delivery-v1-
+      - name: Plan Telegram events (no send)
+        id: plan
+        if: github.ref == 'refs/heads/main'
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          BOOTSTRAP: ${{ github.event_name == 'push' && github.run_attempt == 1 }}
+        run: |
+          if [ "$BOOTSTRAP" = "true" ]; then python zeus_notify.py plan --bootstrap; else python zeus_notify.py plan; fi
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          from pathlib import Path
+          print("ready="+("true" if json.loads(Path("data/telegram_plan.tmp").read_text()) else "false"))
+          PY
+      - name: Save reservation before any delivery
+        if: steps.plan.outputs.ready == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: data/telegram_delivery.json
+          key: zeus-v43-delivery-v1-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Deliver via existing Telegram bot
+        if: steps.plan.outputs.ready == 'true'
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python zeus_notify.py send

@@ -1,5 +1,5 @@
 # zeus_quant_engine — v4.3+ research backend
-Private shadow radar for ZEUS. Existing v5 alert and daily summary remain unchanged and active. No live orders.
+Private research radar for ZEUS. Existing Telegram bot credentials retained; daily summary preserved. No live orders.
 
 ## Pipeline
 Closed M15 feed → OHLC/time validation → complete H1/H4 → RK/volatility/AMD/W2/phase guard → 60k MC + 30k stress → fail-closed decision → atomic JSON + event history → dashboard. Telegram uses persisted at-most-once reservations before send. A scheduled run is not guaranteed exactly on the minute.
@@ -23,8 +23,9 @@ python -m http.server 8000 --directory docs
 ```
 API: same-origin static JSON at docs/zeus_radar_state.json and docs/signal_history.jsonl (no runtime HTTP server on GitHub Pages).
 
-## Shadow radar (approved 23 Dec 2026)
-The radar runs every 30 minutes on main plus manual dispatch and its first workflow push. Disable the ZEUS Quant Engine Radar workflow in Actions to pause. Manual dispatch is for the selected branch. Existing Telegram bot and workflows are unchanged. The new workflow has read-only repository permissions and no Telegram send step, and retains its output privately as Actions artifacts for three days. Use the existing Twelve Data secret; legacy alias accepted. Proxy research remains explicitly opt-in (ZEUS_ENABLE_PROXY=1). Local notification code is staged only, not scheduled. A later change to Telegram or Pages requires deliberate cutover; no duplicate sends.
+## Telegram cutover (approved by MinD 23 Dec 2026)
+The radar runs every 30 minutes on main and supports manual dispatch. The original main.yml path accepts the old external cron caller but invokes the new radar; its old automatic hourly schedule is removed to avoid two competing bot alerts. Daily legacy summary is unchanged. Existing TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID are the sole destination. No new credentials. An initial neutral status on first rollout confirms connectivity; regular briefings in the EU/US windows and PRE_EXPANSION only from a verified fresh matching LIVE_API observation. PASS disabled until evidence is calibrated.
+Reservations are cached on main before send, 60-minute cooldown + briefing slot dedup, no automatic retry after uncertain delivery. Actions cache can expire/evict; this is best-effort cross-run suppression, not exactly-once delivery. No token or chat ID stored. Private run artifacts retain 3 days; event history is per run, not a continuous weekly ledger. No raw data commit or Pages publish.
 GitHub Pages: keep repo private. Private Pages availability depends on plan and access settings. Do not set public automatically. After rights/access approval select a Pages deployment workflow (branch pushes by GITHUB_TOKEN may not trigger Pages builds). Can use artifacts or local static server until then. GitHub Actions quotas depend on plan; 48 daily runs, not guaranteed free. No live scan or deployment is claimed by offline tests.
 
 ## AMD + PNG
