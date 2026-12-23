@@ -435,7 +435,14 @@ def run_cycle(*,uploads=None,live_okx=True,force_briefing=False,offline=False):
                 if not offline:
                     from zeus_amd_snapshot import render_snapshot
                     try:
-                        render_snapshot(f,d,OUT/"snapshots"/(sym+"_amd_latest.png"))
+                        from zeus_amd_forward import render_forward
+                        dest=OUT/"snapshots"/(sym+"_amd_latest.png")
+                        try:
+                            forward=render_forward(d,dest)
+                        except (ValueError,OSError,ImportError,ArithmeticError):
+                            forward=False
+                        if not forward:
+                            render_snapshot(f,d,dest)
                         d["snapshot_image"]="snapshots/"+sym+"_amd_latest.png"
                     except (ValueError,OSError,ImportError):
                         d["snapshot_image"]=None
