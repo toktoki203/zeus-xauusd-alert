@@ -275,12 +275,12 @@ def diagnostics(f,symbol):
     ret=np.log(f.close).diff().where(f.index.to_series().diff().eq(pd.Timedelta(minutes=15))).dropna()
     w2=w2_pulse(ret)
     z20=(p-sma)/(1.6*sd15)
-    return dict(price=p,regime=regime,r_k=round(rk,3),w2_z=None if w2 is None else round(w2,3),vr_t=round(vr,3),
+    return dict(price=p,regime=regime,r_k=float(rk),w2_z=None if w2 is None else round(w2,3),vr_t=round(vr,3),
         v43_guard=guard,bounce_z=round(bz,3),drop_z=round(dz,3),er_day=round(er,4),adx=round(adx,3),
         z20_model=round(z20,3),market_lock=abs(z20)>=1.5,
         pre_expansion=bool(w2 is not None and w2>=2 and vr<.95),
         sigma_1h=sigma,sigma_m15=sd15,mu_1h=mu,sigma_park_1h=park,sigma_realized_1h=realized,trend_scale=adx/18,sigma_struct=struct,
-        day_open=op,day_high=hi,day_low=lo,sample_m15=len(f),sample_h1=len(h1),sample_h4=len(h4),
+        h1_close_min30=float(h1.close.tail(30).min()),h1_close_max30=float(h1.close.tail(30).max()),day_open=op,day_high=hi,day_low=lo,sample_m15=len(f),sample_h1=len(h1),sample_h4=len(h4),
         session_anchor_utc=offset, v_t=v,a_t=a)
 
 def no_feed(sym,reason):
@@ -448,8 +448,8 @@ def run_cycle(*,uploads=None,live_okx=True,force_briefing=False,offline=False):
                         d["snapshot_image"]=None
                 if not offline and d.get('snapshot_image'):
                     try:
-                        from zeus_visual_snapshot import render_amd_forward_card, render_4layer_structural_card
-                        for name,fn in [('distribution',render_amd_forward_card),('profile',render_4layer_structural_card)]:
+                        from zeus_visual_snapshot import render_distribution_card, render_4layer_structural_card
+                        for name,fn in [('distribution',render_distribution_card),('profile',render_4layer_structural_card)]:
                             dest=Path("snapshots")/(sym+"_"+name+".png")
                             fn(d,f,OUT/dest)
                             d[name+'_image']=dest.as_posix()
@@ -479,4 +479,3 @@ if __name__=="__main__":
         print(json.dumps({"updated_at":state.get("updated_at"),"symbol":args.plan,"mode":"SAVED_SNAPSHOT_ONLY","asset":asset or no_feed(args.plan,"No saved snapshot")},ensure_ascii=False,indent=2))
     else:
         print(json.dumps(run_cycle(offline=args.offline),ensure_ascii=False,indent=2))
-

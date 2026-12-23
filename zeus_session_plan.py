@@ -137,6 +137,8 @@ def build_session_plan(f,d):
     us_counts={s:counts([r for r in hist if r['eu']==s],"us") for s in STATES}
     pulse=d.get("w2_z") is not None and d["w2_z"]>=2 and d.get("vr_t",1)<.95
     side="LOWER" if not pulse and d["mu_1h"]<0 and d.get("r_k",0)>=1.25 else "UPPER" if not pulse and d["mu_1h"]>0 and d.get("r_k",0)>=1.25 else "NEUTRAL" 
+    if a.get('scenario_type'):
+        side={'BULLISH_CONTEXT':'UPPER','BEARISH_CONTEXT':'LOWER'}.get(a['bias'],'NEUTRAL') if a['scenario_type']!='NEUTRAL_WAIT' else 'NEUTRAL'
     guard=str(d.get("v43_guard","UNVERIFIED"))
     blocked=(a.get('in_eq_chop') is True or pulse) or (side=="LOWER" and guard in ("VETO_SHORT_LIMIT","SQUEEZE_BULL","VETO_LIMIT")) or (side=="UPPER" and guard in ("VETO_LONG_LIMIT","SQUEEZE_BEAR","VETO_LIMIT"))
     pdh=a.get('pdh');pdl=a.get('pdl')
@@ -185,7 +187,7 @@ def draw_session_card(d,f,outfile):
         ft(.95,.905,_fmt(d['price'])+' USD/oz',ha='right',fontsize=16)
         direction={'LOWER':'THIÊN GIẢM','UPPER':'THIÊN TĂNG','NEUTRAL':'TRUNG TÍNH'}[p['side']]
         flag=' · GUARD KHÓA HƯỚNG' if p['blocked'] else ''
-        ft(.05,.840,f"{direction}{flag}  |  R_K {d['r_k']:.2f} · W₂ Z {_fmt(d.get('w2_z'))} · VR {_fmt(d.get('vr_t'))} · HTF {a.get('htf_zone','—')}",fontsize=12,color=red if p['side']=='LOWER' else teal if p['side']=='UPPER' else gold,weight='bold')
+        ft(.05,.840,f"{direction}{flag}  |  R_K {d['r_k']:.4f} · W₂ Z {_fmt(d.get('w2_z'))} · VR {_fmt(d.get('vr_t'))} · HTF {a.get('htf_zone','—')}",fontsize=12,color=red if p['side']=='LOWER' else teal if p['side']=='UPPER' else gold,weight='bold')
         ax=fig.add_axes([.065,.445,.586,.342]);ax.set_title('01 / THỰC TẾ & MỐC QUAN SÁT',loc='left',fontsize=13,weight='bold')
         for left,right,name,c in ((at,ae,'A · Á','#2563AD'),(ae,ny,'M · Âu / London',gold),(ny,24,'D · Mỹ',teal)):
             ax.axvspan(left,right,alpha=.07,color=c)
@@ -193,45 +195,49 @@ def draw_session_card(d,f,outfile):
         if lon>=tl['view_start']:
             ax.axvline(lon,color=gold,ls=':',lw=1)
         ax.axvline(ny,color=teal,ls=':',lw=1)
-        xs,ys=tl['actual'].T;ax.plot(xs,ys,color=ink,lw=2)
-        ax.axvline(t0,color=ink,lw=1);ax.scatter([t0],[ys[-1]],color=ink,s=25,zorder=5)
-        ax.text(t0,.84,' T₀',transform=ax.get_xaxis_transform(),fontsize=9,color=ink)
-        refs=[(a.get('pdh'),'PDH',mut),(hi,'BSL / Asia H',teal),(eq,'EQ',gold),(lo,'SSL / Asia L',red),(a.get('pdl'),'PDL',mut)]
-        for val,label,c in refs:
-            if val is None:continue
-            ax.axhline(val,color=c,lw=.9,ls=':',alpha=.85)
-            ax.annotate(f'{label}  {_fmt(val)}',(tl['view_start']+.1,val),xytext=(2,2),textcoords='offset points',fontsize=8,color=c,bbox=dict(fc='white',ec='none',alpha=.85,pad=1.))
-        # Two schematic routes between verified reference levels. Session
-        # x-placement illustrates sequencing only; it is never an event-time forecast.
-        if p['complete'] and t0<ny-.35:
-            x1=max(t0+.25,min(ny-.5,(max(t0,lon)+ny)/2))
-            x2=max(x1+.15,ny-.13);x3=23.45
-            lower=p['side']!='UPPER'
-            barrier=lo if lower else hi
-            ext=p['down'] if lower else p['up']
-            rebound=hi if lower else lo
-            extcol=red if lower else teal;retcol=teal if lower else red
-            ax.plot([t0,x1],[ys[-1],barrier],ls='--',color=mut,lw=1.5)
-            ax.scatter([x1],[barrier],s=30,facecolor='white',edgecolor=mut,zorder=5)
-            ax.annotate('Chờ phá / quét biên',(x1,barrier),xytext=(0,-14 if lower else 9),textcoords='offset points',ha='center',fontsize=8,color=mut,bbox=dict(fc='white',ec='none',alpha=.86))
-            if ext is not None:
-                ax.annotate('',xy=(x3,ext),xytext=(x1,barrier),arrowprops=dict(arrowstyle='-|>',ls='--',lw=2,color=extcol))
-                ax.text(x3,ext,' 1',va='center',ha='left',color=extcol,weight='bold',fontsize=10)
-            ax.plot([x1,x2],[barrier,eq],ls='--',color=retcol,lw=2)
-            ax.scatter([x2],[eq],s=25,marker='D',facecolor='white',edgecolor=retcol,zorder=5)
-            ax.annotate('',xy=(x3,rebound),xytext=(x2,eq),arrowprops=dict(arrowstyle='-|>',ls='--',lw=2,color=retcol))
-            ax.text(x3,rebound,' 2',va='center',ha='left',color=retcol,weight='bold',fontsize=10)
-            ax.annotate('MSS → EQ',(x2,eq),xytext=(2,8),textcoords='offset points',fontsize=8,color=retcol)
-        elif p['complete'] and t0>=ny and t0<23.6:
-            outcome=p['eu_now'];start=ys[-1]
-            if outcome=="BELOW":target=p['down'];col=red
-            elif outcome=="ABOVE":target=p['up'];col=teal
-            else:target=eq;col=gold
-            if target is not None:ax.annotate('',xy=(23.65,target),xytext=(t0,start),arrowprops=dict(arrowstyle='-|>',ls='--',lw=2,color=col))
+        actual=f.loc[(f.index>day+timedelta(hours=tl['view_start'])) & (f.index<=pd.Timestamp(d['closed_at']))]
+        x=np.array([hv(t) for t in actual.index])
+        col=np.where(actual.close>=actual.open,teal,red)
+        ax.vlines(x,actual.low,actual.high,color=col,lw=.9,zorder=3)
+        ax.vlines(x,actual.open,actual.close,color=col,lw=3.6,zorder=4)
+        ax.axvline(t0,color=ink,lw=1,ls=':')
+        ax.scatter(t0,d['price'],s=28,color=ink,zorder=6)
+        ax.text(t0,.86,' T₀',transform=ax.get_xaxis_transform(),fontsize=9,color=ink)
+        for k,c,ls in [('daily_open','#2458BB','--'),('fv_q','#7C3AED',':'),('asia_eq',gold,':')]:
+            if a.get(k) is not None:ax.axhline(a[k],color=c,ls=ls,lw=1.4)
+        m=actual.loc[(actual.index>p['times'][1])&(actual.index<=p['times'][3])]
+        if not m.empty and p['complete']:
+            for series,tag,dy in [(m.high,'Đỉnh M',8),(m.low,'Đáy M',-14)]:
+                stamp=series.idxmax() if dy>0 else series.idxmin()
+                y=series.loc[stamp]
+                ax.annotate(f'{tag} {_fmt(y)}',(hv(stamp),y),xytext=(-4,dy),ha='right',textcoords='offset points',fontsize=8,color=ink,bbox=dict(fc='white',alpha=.88,ec='none',pad=1))
+        zone=a.get("retest_zone")
+        if zone:
+            low,high=zone
+            mid=a['retest_mid']
+            color={'BULLISH_CONTEXT':teal,'BEARISH_CONTEXT':red}.get(a.get('bias'),mut)
+            ax.fill_between([t0,24],low,high,color=color,alpha=.17)
+            ax.hlines(zone,t0,24,ls=':',color=color,lw=1)
+            if t0<22.75:
+                ax.annotate('OB hội tụ' if p['complete'] else 'OB tạm',(23.9,high),xytext=(0,5),ha='right',textcoords='offset points',fontsize=9,weight='bold',color=color)
+            if a.get('scenario_type') in ('CONTINUATION_PULLBACK','MEAN_REVERSION_RANGE'):
+                dest=a.get('target_d')
+                touch=t0+(24-t0)*(.42 if dest is not None else .78)
+                style=dict(arrowstyle='-|>',ls='--',color=color,lw=2,mutation_scale=15)
+                ax.annotate('',xy=(touch,mid),xytext=(t0,d['price']),arrowprops=style)
+                if dest is not None:
+                    endx=t0+(24-t0)*.94
+                    ax.update_datalim([(endx,dest)])
+                    ax.annotate('',xy=(endx,dest),xytext=(touch,mid),arrowprops=style)
+                    ax.annotate(f'Đích D  {_fmt(dest)}',(endx,dest),xytext=(-4,0),ha='right',va='center',textcoords='offset points',fontsize=9,weight='bold',color=color)
+        ax.margins(y=.19)
         ax.set_xlim(tl['view_start']-.1,24.1);ticks=np.arange(math.ceil(tl['view_start']/2)*2,25,2)
         ax.set_xticks(ticks,[f'{h:02d}:00' for h in ticks]);ax.grid(alpha=.3);ax.tick_params(colors=mut,labelsize=9)
         for sp in ax.spines.values():sp.set_color('#D9E1E8')
-        ft(.065,.416,'Nét đứt = luồng IF/THEN theo mốc giá · không dự báo giờ chạm',fontsize=9,color=mut)
+        ft(.065,.413,"Daily Open "+_fmt(a.get("daily_open")),fontsize=10,color='#2458BB')
+        ft(.214,.413,"FV_q "+_fmt(a.get("fv_q")),fontsize=10,color='#7C3AED')
+        ft(.336,.413,"Á EQ "+_fmt(eq),fontsize=10,color=gold)
+        ft(.45,.413,"Nét đứt · kịch bản, giờ chỉ minh họa",fontsize=9,color=mut)
         den=fig.add_axes([.718,.445,.228,.342]);den.set_title('02 / PHÂN PHỐI MC CUỐI NGÀY',loc='left',fontsize=12,weight='bold')
         draw_density(den,d,r,(gold,teal,red,purp,mut,ink))
         ev=p['event'];event=f"{ev['event']}" + (f" · {ev['time']} · {_fmt(ev['level'])}" if ev['time'] else "")
@@ -259,12 +265,13 @@ def draw_session_card(d,f,outfile):
         else:
             eu_lines=["Biên Á chưa chốt / không đủ chuỗi nến.","Không coi biên tạm là sweep hoặc MSS hợp lệ.","Chờ chốt range; chưa lập mốc điều kiện.","WAIT."]
             us_lines=["Chưa thể xác định cấu trúc Âu.","Chờ dữ liệu và đóng cửa xác nhận.","Không tạo Entry / SL / TP.","WAIT."]
+        if a.get("scenario_type")=="MEAN_REVERSION_RANGE":
+            eu_lines[0]="Kịch bản chính dừng tại OB. Các điều kiện đánh giá lại"
+            us_lines[0]="Chưa chiếu tiếp đến D. Đánh giá lại khi có nến mới."
         box(.055,.18,.43,.17,f"03 / ÂU · London {int(lon):02d}:00 – NY {int(ny):02d}:00",eu_lines,red if p['side']=='LOWER' else teal)
         box(.515,.18,.43,.17,f"04 / MỸ · New York {int(ny):02d}:00 – 24:00",us_lines,teal)
-        ft(.055,.141,'05 / ĐỐI CHỨNG LỊCH SỬ (cùng feed, không phải win rate)',fontsize=11,weight='bold')
-        ft(.055,.116,'Âu (cùng vị trí so EQ & dấu momentum 1h tại chốt Á): '+_count_text(p['eu_counts']),fontsize=9,color=mut)
-        ft(.055,.092,'Mỹ nếu Âu dưới SSL: '+_count_text(p['us_counts']['BELOW'])+'  |  nếu Âu trên BSL: '+_count_text(p['us_counts']['ABOVE']),fontsize=9,color=mut)
-        ft(.055,.067,'Mỹ nếu Âu trong range: '+_count_text(p['us_counts']['INSIDE'])+'  ·  Mẫu nhỏ, không dùng tần suất làm tín hiệu.',fontsize=9,color=mut)
-        ft(.055,.039,'MSS: đóng qua pivot đã xác nhận + thân ≥1,5× trung bình 20 thân trước. R_K/W₂/guard là bộ lọc trạng thái; MC chỉ đo phân phối. Không có kết quả OOS hoặc phiếu lệnh.',fontsize=9,color=mut)
+        ft(.055,.13,'PHÂN TÍCH THỰC CHIẾN    /    '+a.get('plan_summary','WAIT'),fontsize=11,weight='bold',color=ink)
+        ft(.055,.091,'Đối chiếu Âu  ·  '+_count_text(p['eu_counts'])+'     |     Mỹ sau Âu trong biên  ·  '+_count_text(p['us_counts']['INSIDE']),fontsize=10,color=mut)
+        ft(.055,.049,'OU p từ hồi quy 48 nến H1, chỉ dùng chọn kịch bản. Đích D là mốc mô hình. Mật độ từ 60.000 quỹ đạo đến 24:00 VN. WAIT · Chưa xác nhận lệnh.',fontsize=10,color=mut)
         fig.savefig(outfile,dpi=100,facecolor='white')
     finally:plt.close(fig)

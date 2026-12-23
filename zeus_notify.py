@@ -12,6 +12,10 @@ def fmt(a):
     if isinstance(a,(int,float)) and not isinstance(a,bool) and math.isfinite(a): return f"{a:,.2f}"
     return str(a)[:150] if a is not None else "—"
 
+def analysis_line(a):
+    if not a.get("plan_summary"):return ""
+    return f"Phân tích thực chiến · {a['plan_summary']}\nFV_q H1 {fmt(a.get('fv_q'))} · Kịch bản tham khảo\n"
+
 def caption(sym,d,kind,now):
     a=d.get("amd_plan") or {};m=d.get("candle_3d") or {};liq=d.get("liquidity_map") or {}
     def v(k):return fmt(d.get(k))
@@ -19,6 +23,7 @@ def caption(sym,d,kind,now):
     return (f"ZEUS v4.3+ · {sym} — {kind} / {d.get('action_gate','WAIT')} ({now.astimezone(VN):%H:%M %d/%m})\n"
       f"Nguồn: {v('source')} | {v('data_mode')}\nGiá: {v('price')} · Nến đóng {v('timestamp_vn')} ICT\n"
       f"AMD {av('amd_phase')} | RK {v('r_k')} | W2 {v('w2_z')} | VR {v('vr_t')}\n"
+      f"{analysis_line(a)}"
       f"Regime {v('regime')} | Guard {v('v43_guard')}\n"
       f"Á {av('asia_low')}–{av('asia_high')} · {'đã chốt' if a.get('asia_complete',d.get('asia_complete')) else 'chưa chốt'}\n"
       f"HTF {av('htf_zone')} | Reversal tham chiếu {av('reversal_pivot','reversal_level')}\n"
@@ -75,6 +80,7 @@ def daily_amd_caption(d,now,kind="AMD NGÀY"):
     return (f"ZEUS v4.3+ · XAUUSD — {kind} ({now.astimezone(VN):%H:%M %d/%m})\n"
         f"Nguồn: {fmt(d.get('source'))} (không phải OANDA). Nến đóng: {fmt(d.get('timestamp_vn'))} VN\n"
         f"Giá {fmt(d.get('price'))} · Pha AMD {v('amd_phase')} · Gate {fmt(d.get('action_gate'))}\n"
+        f"{analysis_line(a)}"
         f"PDH / PDL (ngày nghiên cứu): {v('pdh')} / {v('pdl')}\n"
         f"Daily Open {v('daily_open')} · Á {v('asia_low')}–{v('asia_high')} · EQ {v('asia_eq')} ({'đã chốt' if a.get('asia_complete') is True else 'tạm tính'})\n"
         f"BSL trap {trap('bsl_trap')} · SSL trap {trap('ssl_trap')}\n"
@@ -171,4 +177,3 @@ def main():
     msgs=read_json(PLAN,[]);PLAN.unlink(missing_ok=True);send_plan(msgs,token,chat)
 
 if __name__=="__main__":main()
-

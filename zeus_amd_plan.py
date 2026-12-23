@@ -42,10 +42,10 @@ def build_amd_plan(f,d,symbol):
     pad=max(.65*atr,.5*sig)
     prev=prior[-1] if prior else {}
     # A reference price, never a confirmed reversal trigger. Gamma requires matching validated source.
-    fv=.55*float(f.close.ewm(span=20,adjust=False).mean().iloc[-1])+.45*float(f.close.ewm(span=50,adjust=False).mean().iloc[-1])
+    fv,b,prob=h1_inputs(f)
     compatible=(d.get("gamma_wall_guard")=="CLEAR" and d.get("gamma_flip") is not None and d.get("gamma_stale") is False)
-    pivot=d["gamma_flip"] if compatible else .5*d["day_open"]+.5*fv
-    bias="BULLISH_CONTEXT" if p>pivot and d["mu_1h"]>0 else "BEARISH_CONTEXT" if p<pivot and d["mu_1h"]<0 else "NEUTRAL_CONTEXT"
+    pivot=d["gamma_flip"] if compatible else (.5*d["day_open"]+.5*fv if fv is not None else None)
+    bias="BULLISH_CONTEXT" if pivot is not None and p>pivot and d["mu_1h"]>0 else "BEARISH_CONTEXT" if pivot is not None and p<pivot and d["mu_1h"]<0 else "NEUTRAL_CONTEXT"
     vn=f.index[-1].tz_convert("Asia/Ho_Chi_Minh");shift=int(4<=vn.month<=10)
     hours=vn.hour+vn.minute/60
     phase="A" if 6-shift<=hours<14-shift else "M" if 14-shift<=hours<16-shift else "D" if 16-shift<=hours<24-shift else "OFF_SESSION"
@@ -57,7 +57,71 @@ def build_amd_plan(f,d,symbol):
         "bsl_trap":[aH,aH+pad] if complete and aH is not None else None,
         "ssl_trap":[aL-pad,aL] if complete and aL is not None else None,
         "swept_bsl":d.get("swept_bsl",False),"swept_ssl":d.get("swept_ssl",False),
-        "reversal_pivot":pivot,"reversal_source":"matched Gamma reference" if compatible else "0.5*research daily open + 0.5*EMA fair-value proxy",
+        "reversal_pivot":pivot,"reversal_source":"matched Gamma reference" if compatible else "0.5*research daily open + 0.5*FV_q H1",
         "reversal_confirmed_level":d.get("reversal_level"),
         "no_chase_high":prev["high"]-sig if prev else None,"no_chase_low":prev["low"]+sig if prev else None,
-        "plan_summary":"Context only. Wait for confirmed sweep/reclaim and validated execution evidence."}
+        **scenario(d,eq,fv,b,prob,bias,complete)}
+
+
+def confluence_zone(anchors, sigma):
+    mid=float(np.median(anchors))
+    lo=max(min(anchors),mid-.85*sigma)
+    hi=min(max(anchors),mid+.85*sigma)
+    if hi-lo < .45*sigma:
+        lo,hi=mid-.25*sigma,mid+.25*sigma
+    return [float(lo),float(hi)]
+
+
+def route(bias,prob,rk):
+    if prob is None or rk is None or bias not in ("BULLISH_CONTEXT","BEARISH_CONTEXT"):
+        return "NEUTRAL_WAIT"
+    return "CONTINUATION_PULLBACK" if prob>.05 or rk>=1.15 else "MEAN_REVERSION_RANGE"
+
+
+def h1_inputs(f):
+    from scipy.stats import linregress
+    from zeus_quant_engine import aggregate
+    h=aggregate(f,1)
+    if len(h)<50:
+        return None,None,None
+    c=h.close
+    fv=float(.35*c.ewm(span=20,adjust=False).mean().iloc[-1]+.30*c.tail(20).mean()
+             +.20*c.ewm(span=50,adjust=False).mean().iloc[-1]
+             +.075*(h.high.tail(26).max()+h.low.tail(26).min()))
+    x=c.tail(48).to_numpy()
+    if np.std(x[:-1])<=1e-8 or np.std(np.diff(x))<=1e-10:
+        return fv,None,None
+    lr=linregress(x[:-1],np.diff(x))
+    if not math.isfinite(lr.pvalue):return fv,None,None
+    return fv,float(lr.slope),float(lr.pvalue)
+
+
+def scenario(d,eq,fv,b,prob,bias,complete):
+    # OLS slope p-value is a routing heuristic, not calibrated reversal odds.
+    result=dict(fv_q=fv,ou_b=b,ou_p=prob,ou_mean_rev=None if prob is None else b<0 and prob<=.05,
+                retest_zone=None,retest_mid=None,scenario_type="NEUTRAL_WAIT",target_d=None,
+                invalidation_h1=None,plan_summary="WAIT · Thiếu neo phiên Á hoặc dữ liệu H1.")
+    if eq is None or fv is None or not d.get("sigma_1h"):return result
+    lo,hi=confluence_zone([d["day_open"],fv,eq],d["sigma_1h"])
+    mid=(lo+hi)/2
+    mode=route(bias,prob,d.get("r_k"))
+    result.update(retest_zone=[lo,hi],retest_mid=mid,scenario_type=mode)
+    label="OB" if complete else "OB tạm"
+    stat=f"{prob:.5g}" if prob is not None else "N/A"
+    summary=f"{label} {lo:,.2f}–{hi:,.2f} · OU p={stat} · "
+    if mode=="NEUTRAL_WAIT":
+        summary+="WAIT, chưa có hướng và mốc gãy H1."
+    else:
+        bull=bias=="BULLISH_CONTEXT"
+        level=min(lo,d["asia_low"]) if bull else max(hi,d["asia_high"])
+        result["invalidation_h1"]=level
+        if mode=="CONTINUATION_PULLBACK":
+            # Research objective only, never populate the execution ticket.
+            target=max(d["price"],mid,d["h1_close_max30"])+2*d["sigma_1h"] if bull else min(d["price"],mid,d["h1_close_min30"])-2*d["sigma_1h"]
+            result["target_d"]=target
+            summary+=f"Hồi về OB, sau đó {'tăng' if bull else 'giảm'} tới D {target:,.2f}."
+        else:
+            summary+="Hồi biên, dừng tại OB."
+        summary+=f" Gãy khi H1 đóng {'dưới' if bull else 'trên'} {level:,.2f}."
+    result["plan_summary"]=summary
+    return result

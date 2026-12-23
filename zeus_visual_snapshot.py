@@ -67,6 +67,12 @@ def render(snap,df,out,profile):
     finally:plt.close(fig)
 
 def render_amd_forward_card(snap,df,out_path):
+    from zeus_amd_forward import render_forward
+    if render_forward(snap,out_path,f=df):
+        return Path(out_path)
+    return render_distribution_card(snap,df,out_path)
+
+def render_distribution_card(snap,df,out_path):
     return render(snap,df,out_path,False)
 
 def render_4layer_structural_card(snap,df,out_path):
