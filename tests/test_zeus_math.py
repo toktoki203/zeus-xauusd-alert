@@ -1,3 +1,4 @@
+from datetime import timedelta
 import unittest,sys,tempfile
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
@@ -98,3 +99,89 @@ class ExecutionMathTests(unittest.TestCase):
         self.assertAlmostEqual(a["ev_eff"],(.0+2.9/1.1-1+.4/1.1)/5)
         self.assertFalse(a["calibrated"])
         self.assertAlmostEqual(a["p_tp_pct"],100/3)
+
+class AdvancedDiagnosticsTests(unittest.TestCase):
+    def test_no_fake_volume_and_prefix(self):
+        import json
+        from zeus_diagnostics import build_diagnostics
+        f=sample();a=build_diagnostics(f)
+        self.assertIsNone(a["liquidity_map"]["vpoc"])
+        self.assertIsNotNone(a["liquidity_map"]["tpo_poc"])
+        self.assertEqual(len(a["liquidity_map"]["bins"]),24)
+        self.assertEqual(len(a["candle_3d"]["trajectory_24"]),24)
+        self.assertIsNotNone(a["vol_surface"]["rv_72h_pct"])
+        self.assertIsNone(build_diagnostics(f.drop(f.index[-200:-100]))["vol_surface"]["rv_72h_pct"])
+        p=build_diagnostics(f.iloc[:-3])["candle_3d"]["current"].copy()
+        last=a["candle_3d"]["trajectory_24"][-4].copy()
+        p.pop("bar_offset");last.pop("bar_offset");self.assertEqual(p,last)
+        v=build_diagnostics(f.assign(volume=100.))
+        self.assertIsNotNone(v["liquidity_map"]["vpoc"])
+        self.assertEqual(v["candle_3d"]["current"]["energy_source"],"RANGE_X_SQRT_FEED_VOLUME_RATIO")
+        json.dumps(a,allow_nan=False)
+    def test_ten_closed_days(self):
+        from zeus_amd_plan import daily_buckets
+        f=sample(); ix=pd.date_range("2026-11-01T00:15Z",periods=96*12+2,freq="15min")
+        x=pd.DataFrame({"open":100.,"high":101.,"low":99.,"close":100.},index=ix)
+        b=daily_buckets(x,"BTCUSD")
+        self.assertEqual(len(b),12)
+        self.assertEqual(b[-1]["date"],"2026-11-12")
+        self.assertEqual(len(daily_buckets(x.drop(ix[100]),"BTCUSD")),11)
+    def test_options_metadata_and_csv_volume(self):
+        from zeus_options import load_surface
+        import tempfile
+        f=sample().assign(volume=np.nan)
+        v=z.validate(f);self.assertTrue(v.volume.isna().all())
+        with tempfile.TemporaryDirectory() as td:
+            p=Path(td)/"opts.json";t=pd.Timestamp("2026-11-23T00:00Z")
+            p.write_text('{"BTCUSD":{"instrument":"BTC-USDT-SWAP","source":"manual","as_of":"2026-11-23T00:00:00Z","sabr_alpha":0.1,"sabr_rho":0,"sabr_nu":0.2,"sabr_beta":0.5}}')
+            self.assertEqual(load_surface(p,"BTCUSD","BTC-USDT-SWAP",t)["options_surface_status"],"DECLARED_PARAMS_NOT_INDEPENDENTLY_VERIFIED")
+            self.assertEqual(load_surface(p,"BTCUSD","BTC/USD",t)["options_surface_status"],"AWAITING_MATCHED_OPTIONS_CHAIN")
+
+    def test_advanced_full_pipeline_replay(self):
+        from datetime import timezone
+        import tempfile
+        ix=pd.date_range("2026-11-01T00:15Z",periods=96*12+48,freq="15min")
+        rng=np.random.default_rng(7);c=3600+np.cumsum(rng.normal(0,1,len(ix)));o=np.r_[3600,c[:-1]]
+        f=pd.DataFrame(dict(timestamp=ix,open=o,high=np.maximum(o,c)+.5,low=np.minimum(o,c)-.5,close=c))
+        with tempfile.TemporaryDirectory() as td:
+            p=Path(td)
+            with patch.multiple(z,DATA=p,OUT=p,STATE_FILE=p/"state.json",AUDIT=p/"audit.jsonl"),patch.object(z,"now",return_value=ix[-1].to_pydatetime()),patch.object(z,"simulate",return_value=((1.,2.,3.),(1.,2.,3.))):
+                a=z.run_cycle(offline=True,uploads={"BTCUSD":f.to_csv(index=False).encode()})["assets"]["BTCUSD"]
+                self.assertEqual(a["action_gate"],"WAIT")
+                self.assertEqual(a["amd_plan"]["htf_days_available"],10)
+                self.assertEqual(a["candle_3d"]["x_reference"],"PRIOR_CONFIRMED_HTF_RANGE")
+                self.assertIsNone(a["liquidity_map"]["vpoc"])
+                self.assertIsNone(a["entry"])
+                self.assertTrue(a["rule_matrix"])
+
+class TelegramMigrationTests(unittest.TestCase):
+    def test_bootstrap_only_once_and_alternate_is_not_signal(self):
+        from zeus_notify import make_plan
+        t=pd.Timestamp("2026-12-23T05:30Z").to_pydatetime()
+        s={"assets":{"XAUUSD":{"action_gate":"WAIT","source":"Twelve Data XAU/USD","data_mode":"ALTERNATE","stale":False,"closed_at":"2026-12-23T05:30Z","snapshot_image":"snapshots/XAUUSD_amd_latest.png"},"BTCUSD":{"action_gate":"PRE_EXPANSION","source":"spot","data_mode":"ALTERNATE","stale":False,"closed_at":"2026-12-23T05:30Z"}}}
+        a,r=make_plan(s,{},t,True)
+        self.assertEqual(len(a),1);self.assertEqual(a[0]["image"],"snapshots/XAUUSD_amd_latest.png")
+        self.assertIn("không phải tín hiệu",a[0]["caption"])
+        self.assertEqual(make_plan(s,r,t,True)[0],[])
+    def test_live_pre_expansion_cooldown_and_no_pass(self):
+        from zeus_notify import make_plan
+        t=pd.Timestamp("2026-12-23T05:30Z").to_pydatetime()
+        d=dict(action_gate="PRE_EXPANSION",data_mode="LIVE_API",stale=False,closed_at=t.isoformat())
+        s={"assets":{"BTCUSD":d}}
+        a,r=make_plan(s,{},t);self.assertEqual(len(a),1)
+        later=t+timedelta(minutes=30);d["closed_at"]=later.isoformat()
+        self.assertEqual(make_plan(s,r,later)[0],[])
+        later=t+timedelta(hours=1);d["closed_at"]=later.isoformat()
+        self.assertEqual(len(make_plan(s,r,later)[0]),1)
+        d["action_gate"]="PASS_LONG";self.assertEqual(make_plan(s,r,later)[0],[])
+    def test_mock_api_confirmation(self):
+        from zeus_notify import send_plan
+        from unittest.mock import Mock
+        response=Mock(status_code=200);response.json.return_value={"ok":True,"result":{"message_id":123}}
+        with patch("zeus_notify.requests.post",return_value=response) as post:
+            send_plan([{"caption":"fixture","image":None}],"TEST_TOKEN","TEST_CHAT")
+            self.assertEqual(post.call_count,1)
+        response.json.return_value={"ok":True,"result":{}}
+        with patch("zeus_notify.requests.post",return_value=response) as post:
+            with self.assertRaises(SystemExit):send_plan([{"caption":"fixture","image":None}],"TEST_TOKEN","TEST_CHAT")
+            self.assertEqual(post.call_count,1)
