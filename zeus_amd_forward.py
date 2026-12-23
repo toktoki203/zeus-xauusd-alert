@@ -290,14 +290,19 @@ def draw(d,outfile,result=None,timeline=None):
     finally:
         plt.close(fig)
 
-def render_forward(d,path):
+def render_forward(d,path,*,f=None):
     if not eligible(d):return False
     try: timeline=day_timeline(d)
     except (TypeError,KeyError,ValueError,RuntimeError): return False
     p=Path(path);p.parent.mkdir(parents=True,exist_ok=True)
     fd,tmp=tempfile.mkstemp(suffix='.png',dir=p.parent);os.close(fd)
     try:
-        draw(d,tmp,timeline=timeline);os.replace(tmp,p);return True
+        if f is not None:
+            from zeus_session_plan import draw_session_card
+            draw_session_card(d,f,tmp)
+        else:
+            draw(d,tmp,timeline=timeline)
+        os.replace(tmp,p);return True
     finally:
         Path(tmp).unlink(missing_ok=True)
 
