@@ -32,3 +32,15 @@ def test_forecast_deterministic_and_horizon():
             assert np.array_equal(v['path'],b['branches'][k]['path'])
     assert sum(v['count'] for v in a['branches'].values())==300
     assert sum(v['count'] for v in a['stress_branches'].values())==100
+
+def test_terminal_density_matches_branch_distribution():
+    from zeus_amd_forward import terminal_statistics
+    d=dict(source='Twelve Data XAU/USD',symbol='XAUUSD',data_mode='ALTERNATE',action_gate='WAIT',
+      stale=False,age_minutes=1,closed_at='2026-12-23T16:00:00+00:00',price=100.,
+      mu_1h=-.1,sigma_1h=2.,amd_plan=dict(asia_low=95.,asia_high=105.))
+    a=forecast(d,n=1000,ns=500)
+    assert len(a['day_terminal'])==1000 and len(a['stress_day_terminal'])==500
+    stat=terminal_statistics(a['day_terminal'],100.)
+    np.testing.assert_allclose(stat['q'],a['base'][a['day_steps']])
+    assert abs(stat['below']+stat['above']+stat['equal']-100)<1e-10
+    assert stat['below']==100*np.mean(a['day_terminal']<100.)
