@@ -76,11 +76,10 @@ def in_session_caption(d,now,name):
         f"{str(a.get('plan_summary') or 'Chờ cấu trúc xác nhận.')[:240]}\n"
         "Chưa có xác nhận lệnh; không đuổi giá.")[:1000]
 
-def daily_amd_ready(d, now):
-    """One current-day research image when the data source and range are valid."""
+def fresh_amd_snapshot(d,now):
+    """Same-day fresh snapshot, independent of delivery session."""
     v=now.astimezone(VN)
-    minute=v.hour*60+v.minute
-    if v.weekday()>=5 or not 390<=minute<1200 or not age_ok(d,now):
+    if v.weekday()>=5 or not age_ok(d,now):
         return False
     if d.get("source")!="Twelve Data XAU/USD" or d.get("data_mode")!="ALTERNATE":
         return False
@@ -91,6 +90,12 @@ def daily_amd_ready(d, now):
     a=d.get("amd_plan") or {}
     x=[a.get(k) for k in ("daily_open","asia_low","asia_high")]
     return all(isinstance(y,(int,float)) and not isinstance(y,bool) and math.isfinite(y) and y>0 for y in x) and x[1]<=x[2]
+
+def daily_amd_ready(d,now):
+    """One morning/day image; independent of hourly session delivery."""
+    v=now.astimezone(VN)
+    minute=v.hour*60+v.minute
+    return 390<=minute<1200 and fresh_amd_snapshot(d,now)
 
 def daily_amd_caption(d,now,kind="AMD NGÀY"):
     a=d.get("amd_plan") or {}
@@ -159,7 +164,7 @@ def make_plan(snap,previous,now,bootstrap=False,allow_daily=True):
             recent=any(k.startswith(prefix) and now-datetime.fromisoformat(stamp)<timedelta(minutes=50)
                        for k,stamp in reserve.items())
             if not recent:
-                fresh=(daily_amd_ready(d,now) and (d.get("amd_plan") or {}).get("asia_complete") is True)
+                fresh=(fresh_amd_snapshot(d,now) and (d.get("amd_plan") or {}).get("asia_complete") is True)
                 if fresh:
                     text=in_session_caption(d,now,name)
                 else:
