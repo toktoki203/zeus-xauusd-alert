@@ -48,7 +48,7 @@ jobs:
       - run: pip install -r requirements.txt
       - run: python -m py_compile zeus_*.py
       - run: python zeus_quant_engine.py --self-test
-      - run: pytest -q tests/test_zeus_math.py
+      - run: python -m pytest -q tests
   scan:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest

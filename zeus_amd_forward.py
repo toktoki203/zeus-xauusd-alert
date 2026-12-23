@@ -9,6 +9,72 @@ from zoneinfo import ZoneInfo
 import numpy as np
 VN = ZoneInfo('Asia/Ho_Chi_Minh')
 CHECKPOINTS = (4, 16, 96)
+# Mutually exclusive path states at a fixed horizon, not a fit to observed prices.
+BRANCHES = (
+    ("SSL → hồi EQ", "lower_reclaim", "#78e1cf"),
+    ("SSL → chưa hồi EQ", "lower_no_eq", "#f09b90"),
+    ("BSL → hồi EQ", "upper_reclaim", "#e8bd77"),
+    ("BSL → chưa hồi EQ", "upper_no_eq", "#83b9ff"),
+    ("Chưa phá biên", "inside", "#bcabd8"),
+)
+
+def branch_paths(paths, lo, hi, *, representatives=True):
+    """Close-step crossings. P(EQ after first crossing), not wick sweep or order fill.
+    Each plotted path is an unmodified member of its own conditional sample.
+    T0 outside/equal is treated as an already reached boundary (time zero).
+    """
+    if paths.ndim != 2 or paths.shape[0] == 0 or paths.shape[1] < 1 or not 0 < lo < hi:
+        raise ValueError("invalid branch paths")
+    if not np.isfinite(paths).all():
+        raise ValueError("nonfinite simulated price")
+    n, horizon = paths.shape
+    eq = (lo + hi) / 2
+    down, up = paths <= lo, paths >= hi
+    d = np.where(down.any(axis=1), down.argmax(axis=1), horizon)
+    u = np.where(up.any(axis=1), up.argmax(axis=1), horizon)
+    first = np.minimum(d,u)
+    after = np.arange(horizon)[None,:] > first[:,None]
+    recross = ((d<u)[:,None] & (paths>=eq) | (u<d)[:,None] & (paths<=eq)) & after
+    regain = np.where(recross.any(axis=1), recross.argmax(axis=1), horizon)
+    masks = ((d<u)&(regain<horizon), (d<u)&(regain==horizon),
+             (u<d)&(regain<horizon), (u<d)&(regain==horizon),
+             (d==horizon)&(u==horizon))
+    rows = {}
+    for (_, key,_), mask in zip(BRANCHES,masks):
+        idx = np.flatnonzero(mask)
+        item = {"count":len(idx),"pct":len(idx)*100/n}
+        if len(idx) and representatives:
+            subset=paths[idx]
+            # nearest actual path to conditional median trajectory, with
+            # robust scaling and timing penalty so the example is not cherry-picked.
+            q10,med,q90=np.quantile(subset,[.1,.5,.9],axis=0)
+            scale=np.maximum(q90-q10,(hi-lo)*.04)
+            loss=np.mean(((subset-med)/scale)**2,axis=1)
+            for events in (first,regain):
+                e=events[idx]
+                if np.any(e<horizon):
+                    loss+=.2*((e-np.median(e))/max(horizon-1,1))**2
+            chosen=idx[int(np.argmin(loss))]
+            item.update(path=paths[chosen].copy(),first=int(first[chosen]),reclaim=int(regain[chosen]),
+                        terminal_q50=float(med[-1]),path_index=int(chosen))
+        rows[key]=item
+    assert sum(x["count"] for x in rows.values())==n
+    return rows
+
+def selected_branches(rows):
+    """Top three base groups plus strongest opposite-liquidity branch, if absent."""
+    ordered=sorted(BRANCHES,key=lambda row:rows[row[1]]['pct'],reverse=True)
+    visible=[row for row in ordered[:3] if rows[row[1]]['count']]
+    for polarity in ('lower_','upper_'):
+        if not any(row[1].startswith(polarity) for row in visible):
+            extra=next((row for row in ordered if row[1].startswith(polarity) and rows[row[1]]['count']),None)
+            if extra: visible.append(extra)
+    return visible
+
+def remaining_steps(d):
+    closed=datetime.fromisoformat(d['closed_at']).astimezone(VN)
+    return max(0,min(96,int((24-closed.hour-closed.minute/60-closed.second/3600)*4+1e-8)))
+
 
 def _number(x):
     return isinstance(x, Real) and not isinstance(x, bool) and math.isfinite(x)
@@ -29,10 +95,11 @@ def forecast(d, *, n=60000, ns=30000):
     if not eligible(d):
         raise ValueError('Unverified, stale, or missing Asia range')
     p=d['price']; a=d['amd_plan']; lo,hi=a['asia_low'],a['asia_high']
-    inside=lo<p<hi; dt=.25
+    inside=lo<p<hi; dt=.25; day_steps=remaining_steps(d)
     def sim(size,m,s,seed):
         rng=np.random.default_rng(seed); x=np.zeros(size); first=np.zeros(size,dtype=np.int8)
         quant=[(p,p,p)];hits=[]; m,s=m/p,s/p
+        day_paths=np.empty((size,day_steps+1)); day_paths[:,0]=p
         l,h=math.log(lo/p),math.log(hi/p)
         for step in range(1,97):
             j=rng.poisson(.13*dt/24,size=size)
@@ -41,13 +108,15 @@ def forecast(d, *, n=60000, ns=30000):
             if inside:
                 first[(first==0)&(x<=l)]=-1
                 first[(first==0)&(x>=h)]=1
-            quant.append(tuple(np.quantile(p*np.exp(np.clip(x,-50,50)),[.1,.5,.9])))
+            px=p*np.exp(np.clip(x,-50,50))
+            if step<=day_steps: day_paths[:,step]=px
+            quant.append(tuple(np.quantile(px,[.1,.5,.9])))
             if step in CHECKPOINTS:
                 hits.append(tuple(np.bincount(first+1,minlength=3)*100/size) if inside else None)
-        return np.asarray(quant),hits
+        return np.asarray(quant),hits,branch_paths(day_paths,lo,hi,representatives=(seed==430023))
     mu,sigma=d['mu_1h'],d['sigma_1h']
-    b,bh=sim(n,mu,sigma,430023); q,qh=sim(ns,.7*mu,1.15*sigma,430024)
-    return dict(base=b,stress=q,base_hits=bh,stress_hits=qh,starting_inside=inside,n=n,ns=ns)
+    b,bh,bb=sim(n,mu,sigma,430023); q,qh,sb=sim(ns,.7*mu,1.15*sigma,430024)
+    return dict(base=b,stress=q,base_hits=bh,stress_hits=qh,starting_inside=inside,n=n,ns=ns,branches=bb,stress_branches=sb,day_steps=day_steps)
 
 def day_timeline(d):
     closed=datetime.fromisoformat(d['closed_at'])
@@ -94,17 +163,33 @@ def draw_day_chart(ax,d,r,timeline,colors):
     ax.axvline(x0,color=ink,lw=1.05,alpha=.7,zorder=3)
     ax.text(x0,.70,' T0',color=ink,fontsize=11,va='top',transform=ax.get_xaxis_transform(),zorder=7)
     ax.scatter([x0],[ys[-1]],color=ink,s=27,zorder=7)
-    steps=min(len(b)-1,int((24-x0)*4+1e-8))
+    steps=r['day_steps']
     if steps>0:
         fut=x0+np.arange(steps+1)*.25
         ax.fill_between(fut,b[:steps+1,0],b[:steps+1,2],color=teal,alpha=.19,label='Cơ sở Q10–Q90')
-        ax.plot(fut,b[:steps+1,1],color=teal,lw=2.1,ls='--',label='Cơ sở Q50')
-        ax.plot(fut,q[:steps+1,1],color=purp,lw=1.8,ls='--',label='Stress Q50')
+        ax.plot(fut,b[:steps+1,1],color=mut,lw=.9,ls=':',alpha=.5,label='Q50 tham chiếu')
+        end_labels=[]
+        for rank,(_,key,c) in enumerate(selected_branches(r['branches']),1):
+            row=r['branches'][key]
+            if not row['count']: continue
+            path=row['path']
+            ax.plot(fut,path,color=c,lw=2.0,ls='--',zorder=4,label=f'{rank} · {row["pct"]:.1f}%')
+            for event,marker in ((row['first'],'o'),(row['reclaim'],'D')):
+                if 0<event<len(path):
+                    ax.scatter(fut[event],path[event],s=29,marker=marker,edgecolor=c,facecolor='#111e2e',zorder=6)
+            end_labels.append((float(path[-1]),rank,c))
+        # Stagger right labels via bounded vertical spacing to keep endpoints legible.
+        spacing=max((float(np.nanmax(b[:steps+1,2]))-float(np.nanmin(b[:steps+1,0])))*.075,1.)
+        last=None
+        for val,rank,c in sorted(end_labels):
+            y=val if last is None else max(val,last+spacing);last=y
+            ax.annotate(str(rank),(fut[-1],val),xytext=(24.24,y),textcoords='data',ha='left',va='center',color=c,weight='bold',fontsize=10,annotation_clip=False,
+                        arrowprops=dict(arrowstyle='-',color=c,lw=.65),bbox=dict(boxstyle='round,pad=.2',fc='#111e2e',ec=c,alpha=.96))
     start=timeline['view_start']; ticks=np.arange(math.ceil(start/2)*2,25,2)
     ax.set_xlim(start-.1,24.1)
     ax.set_xticks(ticks,[f'{h:02d}:00' for h in ticks]); ax.tick_params(colors=mut,labelsize=10)
     ax.grid(alpha=.21,color='#43546a'); ax.margins(y=.16)
-    ax.legend(loc='lower left',frameon=True,facecolor='#111e2e',edgecolor='none',framealpha=.92,labelcolor=mut,fontsize=9,ncol=4)
+    ax.legend(loc='lower left',frameon=True,facecolor='#111e2e',edgecolor='none',framealpha=.92,labelcolor=mut,fontsize=9,ncol=3)
 
 def draw(d,outfile,result=None,timeline=None):
     timeline=day_timeline(d) if timeline is None else timeline
@@ -132,28 +217,30 @@ def draw(d,outfile,result=None,timeline=None):
         ft(.95,.906,f'{fmt(p)} USD/oz',fontsize=17,ha='right')
         asia='BIÊN Á ĐÃ CHỐT' if a.get('asia_complete') is True else 'BIÊN Á TẠM'
         ft(.05,.836,f"Pha {a.get('amd_phase','—')}  ·  {asia}  ·  R_K {fmt(d.get('r_k'))}  ·  Z(vW₂) {fmt(d.get('w2_z'))}  ·  VRₜ {fmt(d.get('vr_t'))}  ·  10D {a.get('htf_zone','N/A')} {fmt(a.get('htf_pos_pct'))}%",color=teal,fontsize=12,weight='bold')
-        y=panel_at([.066,.455,.878,.324],'01 / NẾN ĐÃ ĐÓNG & KỊCH BẢN ĐẾN 24:00 VN')
+        y=panel_at([.066,.455,.878,.324],'01 / ĐƯỜNG ĐI CÓ ĐIỀU KIỆN ĐẾN 24:00 VN')
         draw_day_chart(y,d,r,timeline,(gold,teal,red,purp,mut,ink))
         ft(.066,.40,f"PDH {fmt(a.get('pdh'))} · Á trên {fmt(hi)} · EQ {fmt(a.get('asia_eq'))} · Open {fmt(a.get('daily_open'))} · Á dưới {fmt(lo)} · PDL {fmt(a.get('pdl'))}",fontsize=10,color=mut)
-        ft(.054,.375,'02  /  BIÊN Á CHẠM TRƯỚC',fontsize=13,weight='bold')
-        ft(.948,.375,('Dưới trước / chưa chạm / trên trước' if r['starting_inside'] else 'T0 đã ở biên/ngoài biên; không chấm chạm đầu tiên'),fontsize=10,color=mut,ha='right')
-        ft(.054,.340,'KỲ',color=mut,fontsize=10);ft(.205,.340,f"CƠ SỞ · {r['n']:,}",color=teal,fontsize=10,weight='bold')
-        ft(.445,.340,f"STRESS · {r['ns']:,}",color=purp,fontsize=10,weight='bold');ft(.695,.340,'Q50 CƠ SỞ / STRESS',color=mut,fontsize=10)
-        def pct(vals):return ' / '.join(f'{v:.2f}%' for v in vals) if vals is not None else 'N/A'
-        for i,(h,k) in enumerate(((1,4),(4,16),(24,96))):
-            yp=.311-.027*i;ft(.054,yp,f'{h}h',fontsize=11,weight='bold')
-            ft(.205,yp,pct(r['base_hits'][i]),fontsize=10);ft(.445,yp,pct(r['stress_hits'][i]),fontsize=10)
-            ft(.695,yp,f'{fmt(b[k,1])} / {fmt(q[k,1])}',fontsize=10)
-        ft(.054,.216,'03  /  SAU KHI CHỐT BIÊN: XÁC NHẬN RỒI MỚI ĐỔI KỊCH BẢN',fontsize=13,weight='bold')
-        ft(.054,.181,'THOÁT BIÊN',color=red,weight='bold',fontsize=11)
-        ft(.054,.151,'Đóng ngoài biên + retest giữ phía phá.\nPDL/PDH là mốc quan sát, không phải TP.',fontsize=10,linespacing=1.5,va='top')
-        ft(.361,.181,'QUÉT & QUAY LẠI',color=teal,weight='bold',fontsize=11)
-        ft(.361,.151,'Xuyên biên rồi đóng lại trong hộp.\nChờ EQ/Open và cấu trúc xác nhận.',fontsize=10,linespacing=1.5,va='top')
-        ft(.667,.181,'CHƯA XÁC NHẬN',color=gold,weight='bold',fontsize=11)
-        ft(.667,.151,'Còn trong hộp hoặc biên chưa chốt:\ntiếp tục WAIT, không suy diễn Judas.',fontsize=10,linespacing=1.5,va='top')
-        ft(.054,.093,f"ΔlogP=(μ/P₀−½(σ/P₀)²)Δt+(σ/P₀)√Δt·t₄.₅(chuẩn hóa)+J  |  μ {d['mu_1h']:+.2f} USD/giờ · σ₁ₕ {d['sigma_1h']:.2f} USD",fontsize=9,color=mut)
-        ft(.054,.068,'Biên cố định tại T0; bước 15 phút, không thấy chạm nội nến. Chỉ là mô phỏng, không phải xác suất khớp/thắng.',fontsize=9,color=mut)
-        ft(.054,.043,'W₂ đo thay đổi phân phối lợi suất, không phải quỹ đạo giá; drift cố định, không tính giờ nghỉ; ngoại suy 24h dễ sai lệch.',fontsize=9,color=mut)
+        ft(.054,.375,'02  /  PHÂN NHÓM QUỸ ĐẠO (ĐẾN 24:00)',fontsize=13,weight='bold')
+        ft(.948,.375,'● phá biên đầu tiên   ♦ hồi EQ sau phá   |   Nét đứt: mẫu MC, không phải đường giá chắc chắn',fontsize=10,color=mut,ha='right')
+        ft(.054,.341,'NHÁNH / ĐIỀU KIỆN',color=mut,fontsize=10)
+        ft(.410,.341,f"CƠ SỞ · {r['n']:,}",color=teal,fontsize=10,weight='bold')
+        ft(.590,.341,f"STRESS · {r['ns']:,}",color=purp,fontsize=10,weight='bold')
+        ft(.785,.341,'Q50 CUỐI NGÀY*',color=mut,fontsize=10)
+        ordered=sorted(BRANCHES,key=lambda row:r['branches'][row[1]]['pct'],reverse=True)
+        for i,(name,key,c) in enumerate(ordered):
+            row=r['branches'][key]; stress=r['stress_branches'][key]; yp=.312-.028*i
+            ranks={k:j for j,(_,k,_) in enumerate(selected_branches(r['branches']),1)}
+            tag=f'{ranks[key]} · ' if key in ranks else '    '
+            ft(.054,yp,tag+name,fontsize=11,color=c,weight='bold' if i==0 else 'normal')
+            ft(.410,yp,f"{row['pct']:.1f}%",fontsize=11,color=c)
+            ft(.590,yp,f"{stress['pct']:.1f}%",fontsize=11)
+            ft(.785,yp,fmt(row.get('terminal_q50')),fontsize=11)
+        ft(.054,.157,'03  /  LUẬT CHUYỂN PHA',fontsize=12,weight='bold')
+        ft(.054,.131,'Phá biên trước → hồi EQ mới xác nhận nhánh hồi theo mô hình. Không hồi EQ ≠ đã xác nhận tiếp diễn.',fontsize=10,color=mut)
+        ft(.054,.11,'Nếu biên Á chưa chốt: chỉ minh họa theo biên tạm. Nếu T0 ngoài biên: tính biên đã chạm tại T0.',fontsize=10,color=mut)
+        ft(.054,.087,f"ΔlogP=(μ/P₀−½(σ/P₀)²)Δt+(σ/P₀)√Δt·t₄.₅(chuẩn hóa)+J  |  μ {d['mu_1h']:+.2f} USD/giờ · σ₁ₕ {d['sigma_1h']:.2f} USD",fontsize=9,color=mut)
+        ft(.054,.061,'*Q50 có điều kiện của từng nhóm; đường đại diện là một mẫu thật gần trung vị nhóm, không chỉnh tay.',fontsize=9,color=mut)
+        ft(.054,.037,'Mô phỏng bước 15 phút, drift cố định; không xác nhận wick/MSS, không phải tỷ lệ thắng. W₂/R_K chỉ chẩn đoán regime; chưa kiểm định OOS.',fontsize=9,color=mut)
         fig.savefig(outfile,format='png',dpi=100,facecolor=bg)
     finally:
         plt.close(fig)
@@ -168,3 +255,4 @@ def render_forward(d,path):
         draw(d,tmp,timeline=timeline);os.replace(tmp,p);return True
     finally:
         Path(tmp).unlink(missing_ok=True)
+
