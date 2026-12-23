@@ -13,6 +13,8 @@ on:
         required: false
       TWELVEDATA_API_KEY:
         required: false
+      ZEUS_SITE_SERVICE_TOKEN:
+        required: false
   push:
     branches: [main]
     paths:
@@ -61,6 +63,7 @@ jobs:
           cache: pip
       - run: pip install -r requirements.txt
       - name: Scan (no order execution)
+        id: scan
         env:
           TWELVE_DATA_API_KEY: ${{ secrets.TWELVE_DATA_API_KEY || secrets.TWELVEDATA_API_KEY }}
           ZEUS_ENABLE_PROXY: ${{ vars.ZEUS_ENABLE_PROXY }}
@@ -123,3 +126,11 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: python zeus_notify.py send
+
+      - name: Publish latest scan to private ZEUS Site
+        if: always() && !cancelled() && steps.scan.outcome == 'success' && github.ref == 'refs/heads/main' && github.repository == 'toktoki203/zeus-xauusd-alert'
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          ZEUS_SITE_SERVICE_TOKEN: ${{ secrets.ZEUS_SITE_SERVICE_TOKEN }}
+        run: python zeus_site_publish.py
