@@ -258,3 +258,9 @@ class DailyAMDDeliveryTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 send_plan([{"caption":"daily","image":"snapshots/XAUUSD_amd_latest.png","require_image":True}],"TEST","CHAT")
             post.assert_not_called()
+
+    def test_push_does_not_create_extra_daily_event(self):
+        from zeus_notify import make_plan
+        t=pd.Timestamp("2026-12-23T01:00Z").to_pydatetime()
+        snap={"assets":{"XAUUSD":self.gold(t)}}
+        self.assertEqual(make_plan(snap,{},t,allow_daily=False)[0],[])
