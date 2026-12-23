@@ -81,7 +81,7 @@ def gamma_info(symbol, price, t):
         stale=not 0 <= (t-stamp).total_seconds() <= 24*3600
         g=float(r["gamma_flip"]); c=float(r["call_wall"]); p=float(r["put_wall"])
         if not (0<p<g<c<1e10): raise ValueError
-        label="Cũ / chưa tới thời điểm tham chiếu" if stale else "+GEX (phía trên Flip)" if price>=g else "-GEX (phía dưới Flip)"
+        label="Cũ / chưa tới thời điểm tham chiếu" if stale else "Trên Flip khai báo · chưa xác minh GEX" if price>=g else "Dưới Flip khai báo · chưa xác minh GEX"
         return dict(gex_regime=label,gamma_flip=g,call_wall=c,put_wall=p,gamma_source=r["source"],gamma_as_of=r["as_of"],gamma_stale=stale,gamma_instrument=r.get("instrument"))
     except (ValueError,TypeError,KeyError,OverflowError):
         return dict(gex_regime="N/A",gamma_flip=None,call_wall=None,put_wall=None)
@@ -137,13 +137,19 @@ def load_csv(raw, symbol=None):
         raise ValueError("Timestamp đóng nến phải có múi giờ, ví dụ 2026-12-23T03:00:00Z.")
     f["timestamp"]=pd.to_datetime(rawtime,utc=True,format="mixed")
     if opens: f["timestamp"] += pd.Timedelta(minutes=15)
-    return validate(f[cols].set_index("timestamp"))
+    return validate(f[cols+(["volume"] if "volume" in f else [])].set_index("timestamp"))
 
 def validate(f):
-    f=f.astype(float).sort_index()
+    cols=["open","high","low","close"]
+    f=f.copy().sort_index()
+    f[cols]=f[cols].astype(float)
+    if "volume" in f:
+        v=pd.to_numeric(f["volume"],errors="coerce")
+        f["volume"]=v.where(np.isfinite(v)&(v>=0))
+    f=f[cols+(["volume"] if "volume" in f else [])]
     f.index=f.index.as_unit("ns")
     if f.index.has_duplicates: raise ValueError("Timestamp trùng.")
-    if len(f)<325 or not np.isfinite(f.to_numpy()).all() or (f.to_numpy()<=0).any():
+    if len(f)<325 or not np.isfinite(f[cols].to_numpy()).all() or (f[cols].to_numpy()<=0).any():
         raise ValueError("Cần tối thiểu 325 nến M15 OHLC hữu hạn và dương.")
     valid=(f.high>=f[["open","close","low"]].max(axis=1)) & (f.low<=f[["open","close","high"]].min(axis=1))
     if not valid.all() or (f.index.asi8%(900*10**9)!=0).any():
@@ -159,14 +165,14 @@ def _okx_page(path, **params):
 
 def get_okx():
     raw=_okx_page("candles",limit=300)
-    for i in range(3):
+    for i in range(10):
         last=min(int(r[0]) for r in raw)
         page=_okx_page("history-candles",limit=100,after=last)
         new=[r for r in page if int(r[0])<last]
         if not new: break
         raw.extend(new)
-    rows={int(r[0])+900000:r[1:5] for r in raw if len(r)>8 and r[8]=="1"}
-    f=pd.DataFrame.from_dict(rows,orient="index",columns=["open","high","low","close"])
+    rows={int(r[0])+900000:r[1:6] for r in raw if len(r)>8 and r[8]=="1"}
+    f=pd.DataFrame.from_dict(rows,orient="index",columns=["open","high","low","close","volume"])
     f.index=pd.to_datetime(f.index,unit="ms",utc=True)
     f=validate(f)
     if (np.diff(f.index.asi8)!=900*10**9).any():
@@ -274,7 +280,7 @@ def diagnostics(f,symbol):
         session_anchor_utc=offset, v_t=v,a_t=a)
 
 def no_feed(sym,reason):
-    return dict(symbol=sym,source="Không có feed đã xác nhận",action_gate="WAIT",reason=reason,stale=True,
+    return dict(symbol=sym,source="Không có feed đã xác nhận",action_gate="WAIT",reason=reason,stale=True,amd_plan=None,vol_surface=None,liquidity_map=None,candle_3d=None,rule_matrix=[],
                 wkb_reject_pct=None,ev_eff=None,stress_lcb=None,p_win_pct=None,rr_net=None,entry=None,sl_star=None,tp_target=None,ticket=None)
 
 def scan_one(sym,f,t):
@@ -307,7 +313,7 @@ def scan_one(sym,f,t):
     return base
 
 def gamma_wall_guard(d):
-    if d.get("gamma_stale") is not False or not d.get("gamma_source"):
+    if d.get("gamma_stale") is not False or not d.get("gamma_source") or d.get("gamma_independently_verified") is not True:
         return "UNVERIFIED"
     p=d["price"]; sigma=d["sigma_m15"]
     if abs(d["call_wall"]-p)<=sigma: return "VETO_LONG"
@@ -344,7 +350,7 @@ def get_twelve(sym,t):
     if not key: raise ValueError("Thiếu Twelve Data secret")
     try:
         response=requests.get("https://api.twelvedata.com/time_series",
-            params={"symbol":TD[sym],"interval":"15min","outputsize":1000,
+            params={"symbol":TD[sym],"interval":"15min","outputsize":2200,
                     "timezone":"UTC","apikey":key},timeout=20)
         response.raise_for_status(); doc=response.json()
     except (requests.RequestException,ValueError):
@@ -356,7 +362,7 @@ def get_twelve(sym,t):
     if f.empty: raise ValueError("Twelve Data không trả nến")
     f.index=pd.to_datetime(f.datetime,utc=True)+pd.Timedelta(minutes=15)
     # Grace for feed publication: exclude a candle that just ended.
-    return validate(f.loc[f.index<=t-pd.Timedelta(seconds=45),["open","high","low","close"]])
+    return validate(f.loc[f.index<=t-pd.Timedelta(seconds=45),["open","high","low","close"]+(["volume"] if "volume" in f else [])])
 
 def get_proxy(sym,t):
     import yfinance as yf
@@ -366,7 +372,7 @@ def get_proxy(sym,t):
     f.columns=f.columns.str.lower()
     if f.index.tz is None: raise ValueError("Proxy thiếu timezone")
     f.index=f.index.tz_convert("UTC")+pd.Timedelta(minutes=15)
-    return validate(f.loc[f.index<=t-pd.Timedelta(seconds=45),["open","high","low","close"]].dropna())
+    return validate(f.loc[f.index<=t-pd.Timedelta(seconds=45),["open","high","low","close"]+(["volume"] if "volume" in f else [])].dropna(subset=["open","high","low","close"]))
 
 def run_cycle(*,uploads=None,live_okx=True,force_briefing=False,offline=False):
     if not _LOCK.acquire(blocking=False): raise RuntimeError("Một lượt quét đang chạy.")
@@ -395,7 +401,29 @@ def run_cycle(*,uploads=None,live_okx=True,force_briefing=False,offline=False):
                 # Gamma values are valid only for the exact series and price units.
                 if mode!="LIVE_API" or d.get("gamma_instrument")!="BTC-USDT-SWAP" or d.get("gamma_stale") is not False:
                     d.update(gex_regime="N/A · chưa khớp nguồn",gamma_flip=None,call_wall=None,put_wall=None,gamma_wall_guard="UNVERIFIED")
+                from zeus_amd_plan import build_amd_plan
+                from zeus_diagnostics import build_diagnostics
+                d["amd_plan"]=build_amd_plan(f,d,sym)
+                from zeus_amd_plan import daily_buckets
+                bounds=[]
+                if d["amd_plan"]["htf_high"] is not None:
+                    for stamp in f.index[-24:]:
+                        prior=daily_buckets(f.loc[f.index<stamp],sym)[-10:]
+                        if len(prior)!=10: continue
+                        bounds.append((stamp,min(x["low"] for x in prior),max(x["high"] for x in prior)))
+                htf_bounds=pd.DataFrame(bounds,columns=["timestamp","htf_low","htf_high"]).set_index("timestamp") if bounds else None
+                d.update(build_diagnostics(f,htf_bounds=htf_bounds))
+                from zeus_options import load_surface
+                instrument="BTC-USDT-SWAP" if mode=="LIVE_API" else TD[sym] if mode=="ALTERNATE" else PROXY[sym] if mode=="PROXY" else "UNVERIFIED_CSV"
+                d["vol_surface"].update(load_surface(DATA/"options_surface.json",sym,instrument,now()))
+                d["provenance"]={"ohlcv_feed":source,"mode":mode,"closed_at":d["closed_at"],"price_basis":"trade candles" if mode=="LIVE_API" else "provider OHLC; not execution venue",
+                    "volume_basis":"OKX contracts" if mode=="LIVE_API" else "provider-reported; volume type unverified",
+                    "options_gamma":d.get("gex_regime"),"options_surface_sabr":d["vol_surface"]["options_surface_status"],"liquidity_heatmap":"STRUCTURAL_OHLC_POOL (not L2 DOM)"}
                 d["gate_checks"]=gate_checks(d)
+                criteria={"source":"Exact execution venue + independent validation","fresh":"Closed bar age <= 20m","rk":">= 1.25","wkb":">=90% independently calibrated","rr":">=3.0 after costs","ev":">=+0.25R","stress":"Positive same-feed OOS stress LCB","guard":"CLEAR","gamma":"Verified instrument + wall clearance","side":"Aligned scattering regime"}
+                values={"source":d["execution_source_verified"],"fresh":d["age_minutes"],"rk":d["r_k"],"wkb":d.get("wkb_reject_pct"),"rr":d.get("rr_net"),"ev":d.get("ev_eff"),"stress":d.get("stress_lcb"),"guard":d.get("v43_guard"),"gamma":d.get("gamma_wall_guard"),"side":d.get("side")}
+                d["rule_matrix"]=[{"rule":k,"status":"PASS" if ok else "BLOCK","value":values[k],"threshold":criteria[k]} for k,ok in d["gate_checks"].items()]
+                d["rule_matrix"].append({"rule":"HTF EQ chop","status":"BLOCK" if d["amd_plan"]["in_eq_chop"] else "UNVERIFIED" if d["amd_plan"]["htf_pos_pct"] is None else "CONTEXT","value":d["amd_plan"]["htf_zone"]})
                 if not offline:
                     from zeus_amd_snapshot import render_snapshot
                     try:
@@ -408,7 +436,7 @@ def run_cycle(*,uploads=None,live_okx=True,force_briefing=False,offline=False):
                 # Do not persist raw exception strings or request URLs (may contain keys).
                 assets[sym]=no_feed(sym,"NO_FEED / DATA_INVALID · "+type(e).__name__)
             _audit(assets[sym])
-        snap=dict(schema_version=1,engine_version="4.3-serverless-research",updated_at=now().isoformat(),amd_phase=amd_clock()["amd_phase"],assets=assets)
+        snap=dict(schema_version=2,engine_version="4.3-plus-morphology-research",updated_at=now().isoformat(),amd_phase=amd_clock()["amd_phase"],assets=assets)
         atomic(STATE_FILE,snap); return snap
     finally: _LOCK.release()
 
@@ -416,9 +444,14 @@ if __name__=="__main__":
     p=argparse.ArgumentParser()
     p.add_argument("--once",action="store_true"); p.add_argument("--offline",action="store_true")
     p.add_argument("--self-test",action="store_true")
+    p.add_argument("--plan",choices=SYMBOLS,help="Read last saved snapshot; does not fetch or notify")
     args=p.parse_args()
     if args.self_test:
         import unittest
         result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.discover(str(ROOT/"tests"),pattern="test_zeus_math.py"))
         raise SystemExit(0 if result.wasSuccessful() else 1)
-    print(json.dumps(run_cycle(offline=args.offline),ensure_ascii=False,indent=2))
+    if args.plan:
+        state=read_state();asset=state.get("assets",{}).get(args.plan)
+        print(json.dumps({"updated_at":state.get("updated_at"),"symbol":args.plan,"mode":"SAVED_SNAPSHOT_ONLY","asset":asset or no_feed(args.plan,"No saved snapshot")},ensure_ascii=False,indent=2))
+    else:
+        print(json.dumps(run_cycle(offline=args.offline),ensure_ascii=False,indent=2))

@@ -7,10 +7,14 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/zeus_radar.yml'
+      - 'zeus_*.py'
+      - 'docs/index.html'
+      - 'data/options_surface.json'
   pull_request:
     paths:
-      - 'zeus_quant_engine.py'
-      - 'zeus_notify.py'
+      - 'zeus_*.py'
+      - 'docs/index.html'
+      - 'data/options_surface.json'
       - 'tests/**'
       - '.github/workflows/zeus_radar.yml'
 permissions:
@@ -30,7 +34,7 @@ jobs:
           python-version: '3.11'
           cache: pip
       - run: pip install -r requirements.txt
-      - run: python -m py_compile zeus_quant_engine.py zeus_notify.py
+      - run: python -m py_compile zeus_*.py
       - run: python zeus_quant_engine.py --self-test
       - run: pytest -q tests/test_zeus_math.py
   scan:
@@ -74,3 +78,4 @@ jobs:
           for k,d in s.get("assets",{}).items():
               print("|"+"|".join(str(x or "—").replace("|","/").replace("\n"," ") for x in (k,d.get("source"),d.get("data_mode"),d.get("action_gate"),d.get("closed_at"),d.get("snapshot_image")))+"|")
           PY
+

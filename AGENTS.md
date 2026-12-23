@@ -5,3 +5,6 @@
 - PASS needs candidate on verified execution venue, net RR>=3, RK>=1.25, WKB rejection>=90%, EV_eff>=.25R, positive validated out-of-sample stress LCB, guard and gamma clearance. These are thresholds, NOT proof of performance. WKB is heuristic. Never populate trade ticket on WAIT. Do not fabricate options, order-book, costs, fill rates or validation.
 - Keep older bot separate until migration is approved; no automated trades.
 - Run py_compile, --self-test, pytest. Never commit secrets or raw market files.
+
+- Advanced diagnostics must leave absent volume/Options data null. Structural pool/3D morphology are research-only, never actual DOM or a confirmed sweep/MSS. Keep timestamped causal baselines and distinguish 10 verified research-day buckets from fallback rolling range. Shadow workflow read-only, no new Telegram.
+
