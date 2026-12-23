@@ -269,12 +269,20 @@ class AMDForwardTests(unittest.TestCase):
     def test_forward_discrete_first_passage_and_png(self):
         import io, struct
         import numpy as np
-        from zeus_amd_forward import draw, eligible, forecast
+        from zeus_amd_forward import draw, eligible, forecast, day_timeline
         d={'source':'Twelve Data XAU/USD','symbol':'XAUUSD','data_mode':'ALTERNATE','action_gate':'WAIT',
            'stale':False,'age_minutes':12,'closed_at':'2026-12-23T06:30:00+00:00',
            'price':3591.23797,'mu_1h':-2.2211724481352055,'sigma_1h':6.346206994672016,
            'amd_plan':{'asia_low':3583.20195,'asia_high':3612.26248,'asia_eq':3597.732215,'asia_complete':False}}
+        d['motion']={'bars':[{'t':'2026-12-23T06:00:00+00:00','c':3595.0},
+            {'t':'2026-12-23T06:30:00+00:00','c':d['price']},{'t':'2026-12-23T06:45:00+00:00','c':9999.0}]}
+        timeline=day_timeline(d)
+        self.assertEqual(timeline['t0'],13.5)
+        self.assertEqual(timeline['actual'][-1,1],d['price'])
+        self.assertTrue(np.isnan(timeline['actual'][1,1]))
+        self.assertTrue((timeline['actual'][:,0]<=timeline['t0']).all())
         r=forecast(d)
+        self.assertEqual(len(r['base']),97)
         np.testing.assert_allclose(r['base_hits'][1],[66.9316666667,31.205,1.8633333333]);np.testing.assert_allclose(r['stress_hits'][1],[62.21,32.6066666667,5.1833333333])
         self.assertTrue(all(abs(sum(h)-100)<1e-8 for h in r['base_hits']))
         self.assertTrue(all(r['base_hits'][i][0]<=r['base_hits'][i+1][0] for i in range(2)))
