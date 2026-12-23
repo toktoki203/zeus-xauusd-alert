@@ -210,19 +210,23 @@ def w2_pulse(ret,window=24,baseline=60):
     past=seq[-1-baseline:-1]; sd=np.std(past)
     return (seq[-1]-float(np.mean(past)))/float(sd) if sd>1e-14 else None
 
-def simulate(p,mu,sigma,seed=430023,h=72,dt=.25,n=60000,ns=30000):
+def simulate(p,mu,sigma,seed=430023,h=72,dt=.25,n=60000,ns=30000,*,display=None):
     # Research-only log-price diffusion. df=4.5 is scaled to unit variance.
     # Jump sizes are centered normal with 1 hourly sigma; lambda is 0.13 per day.
-    def q(size,m,s,rs):
+    def q(size,m,s,rs,label):
         rng=np.random.default_rng(rs)
         xs=np.zeros(size)
         s=s/p; m=m/p
-        for _ in range(round(h/dt)):
+        steps=round(h/dt)
+        for step in range(1,steps+1):
             jumps=rng.poisson(.13*dt/24,size=size)
             z=rng.standard_t(4.5,size=size)*math.sqrt((4.5-2)/4.5)
             xs+=(m-.5*s*s)*dt+s*math.sqrt(dt)*z+s*np.sqrt(jumps)*rng.standard_normal(size)
+            if display is not None and (step*dt in (1,2,4,6,12,24,36,48,60) or step==steps):
+                from zeus_motion import capture
+                capture(display.setdefault(label,{}),step*dt,p*np.exp(np.clip(xs,-50,50)),step==steps)
         return [round(float(x),4) for x in np.quantile(p*np.exp(np.clip(xs,-50,50)),[.1,.5,.9])]
-    return q(n,mu,sigma,seed),q(ns,mu*.70,sigma*1.15,seed+1)
+    return q(n,mu,sigma,seed,"base"),q(ns,mu*.70,sigma*1.15,seed+1,"stress")
 
 def diagnostics(f,symbol):
     # Daily context: BTC UTC day; gold/index research day aligned to 17:00 New York.
@@ -291,7 +295,10 @@ def scan_one(sym,f,t):
     if sym=="BTCUSD" and gaps:
         raise ValueError("Chuỗi M15 OKX không liên tục.")
     d=diagnostics(f,sym)
-    q,s=simulate(d["price"],d["mu_1h"],d["sigma_1h"])
+    from zeus_motion import motion
+    display={}
+    q,s=simulate(d["price"],d["mu_1h"],d["sigma_1h"],display=display)
+    d.update(motion=motion(f),model_display=display)
     bar=f.index[-1].to_pydatetime(); age=(t-bar).total_seconds()
     stale=age>20*60
     pre=d["pre_expansion"] and not stale
@@ -432,12 +439,21 @@ def run_cycle(*,uploads=None,live_okx=True,force_briefing=False,offline=False):
                         d["snapshot_image"]="snapshots/"+sym+"_amd_latest.png"
                     except (ValueError,OSError,ImportError):
                         d["snapshot_image"]=None
+                if not offline and d.get('snapshot_image'):
+                    try:
+                        from zeus_visual_snapshot import render_amd_forward_card, render_4layer_structural_card
+                        for name,fn in [('distribution',render_amd_forward_card),('profile',render_4layer_structural_card)]:
+                            dest=Path("snapshots")/(sym+"_"+name+".png")
+                            fn(d,f,OUT/dest)
+                            d[name+'_image']=dest.as_posix()
+                    except Exception as exc:
+                        d["additional_card_error"]=type(exc).__name__
                 assets[sym]=d
             except Exception as e:
                 # Do not persist raw exception strings or request URLs (may contain keys).
                 assets[sym]=no_feed(sym,"NO_FEED / DATA_INVALID · "+type(e).__name__)
             _audit(assets[sym])
-        snap=dict(schema_version=2,engine_version="4.3-plus-morphology-research",updated_at=now().isoformat(),amd_phase=amd_clock()["amd_phase"],assets=assets)
+        snap=dict(schema_version=2,engine_version="4.3-plus-motion-research",updated_at=now().isoformat(),amd_phase=amd_clock()["amd_phase"],assets=assets)
         atomic(STATE_FILE,snap); return snap
     finally: _LOCK.release()
 
@@ -456,3 +472,4 @@ if __name__=="__main__":
         print(json.dumps({"updated_at":state.get("updated_at"),"symbol":args.plan,"mode":"SAVED_SNAPSHOT_ONLY","asset":asset or no_feed(args.plan,"No saved snapshot")},ensure_ascii=False,indent=2))
     else:
         print(json.dumps(run_cycle(offline=args.offline),ensure_ascii=False,indent=2))
+

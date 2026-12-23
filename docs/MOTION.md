@@ -1,0 +1,7 @@
+# ZEUS Motion · research only
+
+The dashboard in docs reads the generated state via HTTP. The authenticated hosted version uses the GitHub artifact reader. No market observations, bot keys or uploaded replay files are bundled into the UI. Use python -m pytest -q tests and python zeus_quant_engine.py --self-test. Offline replay requires the existing timestamped CSV contract. Serve docs with python -m http.server 8000 --directory docs.
+
+The last 192 closed M15 observations carry 8/16/64-bar OLS slopes in price per observed bar, conventional SMA20 sample Z and K. K is the adjacent-state fidelity of a separable four-qubit RY encoding, computed exactly on CPU. Angles are arctan of the 16- and 64-bar slopes divided by the 64-bar standard deviation of close differences, Z20 and ten-bar efficiency. Missing or discontinuous lookbacks suppress K. Display statistics do not alter gates, including the existing z20_model proxy. Gaps count as missing observations. Replay changes the chart only.
+
+Base and stress curves use the original engine paths. Terminal masses are unrenormalized with outside probability reported. No second draw or fabricated OB, volume, option data, barrier probabilities or trade levels. The two extra research PNGs are saved beside the existing AMD card. Telegram behavior and schedules stay unchanged. The projected 72 hours use model steps, not an exchange calendar. P10/P90 and fidelity are not trading probabilities.
