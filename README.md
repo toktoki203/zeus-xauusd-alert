@@ -1,5 +1,5 @@
 # zeus_quant_engine — v4.3+ research backend
-Private migration candidate for ZEUS. Existing v5 alert and daily summary remain on main until intentional cutover. No live orders.
+Private shadow radar for ZEUS. Existing v5 alert and daily summary remain unchanged and active. No live orders.
 
 ## Pipeline
 Closed M15 feed → OHLC/time validation → complete H1/H4 → RK/volatility/AMD/W2/phase guard → 60k MC + 30k stress → fail-closed decision → atomic JSON + event history → dashboard. Telegram uses persisted at-most-once reservations before send. A scheduled run is not guaranteed exactly on the minute.
@@ -23,8 +23,8 @@ python -m http.server 8000 --directory docs
 ```
 API: same-origin static JSON at docs/zeus_radar_state.json and docs/signal_history.jsonl (no runtime HTTP server on GitHub Pages).
 
-## Cutover (do not change privacy)
-After reviewing this branch, disable existing hourly and daily GitHub workflows before enabling v4.3; avoid duplicate alerts. Set repository secret TWELVE_DATA_API_KEY (legacy TWELVEDATA_API_KEY also accepted). TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID only for known approved destination. Variables: ZEUS_V43_ENABLED=1 to scan on main; ZEUS_ENABLE_PROXY=1 to explicitly permit proxy research. Private run artifacts by default. ZEUS_PUBLISH_DERIVED=1 only after confirming data redistribution rights and intended audience; persists derived snapshots and notification reservations. ZEUS_TELEGRAM_ENABLED=1 separately enables BRIEFING and PRE_EXPANSION; PASS not implemented for live until calibrated evidence exists. No test message is sent. Bot reservations intentionally suppress retries after uncertain deliveries.
+## Shadow radar (approved 23 Dec 2026)
+The radar runs every 30 minutes on main plus manual dispatch and its first workflow push. Set ZEUS_V43_ENABLED=0 to pause. Existing Telegram bot and workflows are unchanged. The new workflow has read-only repository permissions and no Telegram send step, and retains its output privately as Actions artifacts for three days. Use the existing Twelve Data secret; legacy alias accepted. Proxy research remains explicitly opt-in (ZEUS_ENABLE_PROXY=1). Local notification code is staged only, not scheduled. A later change to Telegram or Pages requires deliberate cutover; no duplicate sends.
 GitHub Pages: keep repo private. Private Pages availability depends on plan and access settings. Do not set public automatically. After rights/access approval select a Pages deployment workflow (branch pushes by GITHUB_TOKEN may not trigger Pages builds). Can use artifacts or local static server until then. GitHub Actions quotas depend on plan; 48 daily runs, not guaranteed free. No live scan or deployment is claimed by offline tests.
 
 ## AMD + PNG

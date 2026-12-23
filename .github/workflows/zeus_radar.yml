@@ -3,6 +3,10 @@ on:
   schedule:
     - cron: '*/30 * * * *'
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/zeus_radar.yml'
   pull_request:
     paths:
       - 'zeus_quant_engine.py'
@@ -30,11 +34,11 @@ jobs:
       - run: python zeus_quant_engine.py --self-test
       - run: pytest -q tests/test_zeus_math.py
   scan:
-    if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch && vars.ZEUS_V43_ENABLED == '1'
+    if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch && vars.ZEUS_V43_ENABLED != '0'
     runs-on: ubuntu-latest
     timeout-minutes: 12
     permissions:
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -57,27 +61,16 @@ jobs:
             docs/signal_history.jsonl
             docs/snapshots/
           retention-days: 3
-      - name: Reserve notifications
-        if: vars.ZEUS_PUBLISH_DERIVED == '1' && vars.ZEUS_TELEGRAM_ENABLED == '1'
-        env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: python zeus_notify.py plan
-      - name: Commit approved derived snapshot (private repository)
-        if: vars.ZEUS_PUBLISH_DERIVED == '1'
+      - name: Scan health summary
         run: |
-          git config user.name 'zeus-radar[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add docs/zeus_radar_state.json docs/signal_history.jsonl
-          if test -d docs/snapshots; then git add docs/snapshots; fi
-          if test -f data/telegram_delivery.json; then git add -f data/telegram_delivery.json; fi
-          if ! git diff --cached --quiet; then
-            git commit -m 'chore: update radar snapshot [skip ci]'
-            git push origin HEAD
-          fi
-      - name: Send reserved events
-        if: vars.ZEUS_PUBLISH_DERIVED == '1' && vars.ZEUS_TELEGRAM_ENABLED == '1'
-        env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: python zeus_notify.py send
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          from pathlib import Path
+          s=json.loads(Path("docs/zeus_radar_state.json").read_text())
+          print("### Shadow radar — no Telegram / no orders")
+          print("Scan:", s.get("updated_at"))
+          print("| Asset | Source | Mode | Gate | Closed | Snapshot |")
+          print("|---|---|---|---|---|---|")
+          for k,d in s.get("assets",{}).items():
+              print("|"+"|".join(str(x or "—").replace("|","/").replace("\n"," ") for x in (k,d.get("source"),d.get("data_mode"),d.get("action_gate"),d.get("closed_at"),d.get("snapshot_image")))+"|")
+          PY
