@@ -1,0 +1,49 @@
+name: ZEUS - AMD Plan On Demand
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: zeus-radar-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  amd:
+    if: github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Refresh closed candle evidence (no orders)
+        env:
+          TWELVE_DATA_API_KEY: ${{ secrets.TWELVE_DATA_API_KEY || secrets.TWELVEDATA_API_KEY }}
+          ZEUS_ENABLE_PROXY: '0'
+        run: python zeus_quant_engine.py --once > /dev/null
+      - name: Send one requested XAUUSD AMD image to the existing bot
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          python - <<'PY'
+          import os
+          from datetime import datetime, timezone
+          from zeus_quant_engine import STATE_FILE, OUT, read_json
+          from zeus_notify import age_ok, caption, send_plan
+          now = datetime.now(timezone.utc)
+          state = read_json(STATE_FILE, {})
+          d = (state.get("assets") or {}).get("XAUUSD") or {}
+          image = "snapshots/XAUUSD_amd_latest.png"
+          if d.get("source") != "Twelve Data XAU/USD" or not age_ok(d, now) or d.get("snapshot_image") != image or not (OUT / image).is_file():
+              raise SystemExit("No fresh Twelve Data XAU/USD image; no message sent.")
+          t = os.getenv("TELEGRAM_BOT_TOKEN")
+          c = os.getenv("TELEGRAM_CHAT_ID")
+          if not t or not c:
+              raise SystemExit("Existing Telegram secrets unavailable; no message sent.")
+          send_plan([{"caption":caption("XAUUSD", d, "AMD PLAN ON DEMAND", now), "image":image}], t, c)
+          PY
