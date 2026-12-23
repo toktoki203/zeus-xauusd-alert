@@ -185,3 +185,32 @@ class TelegramMigrationTests(unittest.TestCase):
         with patch("zeus_notify.requests.post",return_value=response) as post:
             with self.assertRaises(SystemExit):send_plan([{"caption":"fixture","image":None}],"TEST_TOKEN","TEST_CHAT")
             self.assertEqual(post.call_count,1)
+
+
+class SessionDeliveryTests(unittest.TestCase):
+    def test_session_windows(self):
+        from zeus_notify import pre_session
+        for day,eu,us in [('2026-12-23',7,12),('2026-07-08',6,11),('2026-03-18',7,11)]:
+            for hour,slot in [(eu,'EU'),(us,'US')]:
+                t=pd.Timestamp(f'{day}T{hour:02d}:30Z').to_pydatetime()
+                self.assertEqual(pre_session(t)[0],slot)
+                self.assertEqual(pre_session(t+timedelta(minutes=29))[0],slot)
+                self.assertIsNone(pre_session(t+timedelta(minutes=30)))
+                self.assertIsNone(pre_session(t-timedelta(seconds=1)))
+        self.assertIsNone(pre_session(pd.Timestamp('2026-12-26T07:30Z').to_pydatetime()))
+
+    def test_send_deadline(self):
+        from zeus_notify import send_plan
+        with patch("zeus_notify.requests.post") as post:
+            send_plan([dict(deadline="2001-01-01T00:00:00+00:00",caption='expired')],'dummy','chat')
+            post.assert_not_called()
+
+    def test_preopen_priority(self):
+        from zeus_notify import make_plan
+        t=pd.Timestamp('2026-12-23T12:31Z').to_pydatetime()
+        d=dict(action_gate="PRE_EXPANSION",data_mode="LIVE_API",stale=False,closed_at=t.isoformat())
+        s={"assets":{"BTCUSD":d}}
+        a,r=make_plan(s,{},t,True)
+        self.assertEqual(len(a),1)
+        self.assertIn('New York',a[0]['caption'])
+        self.assertEqual(make_plan(s,r,t+timedelta(minutes=10))[0],[])

@@ -1,5 +1,6 @@
 """Private Telegram sender for the existing approved chat. Read-only research; no trade execution."""
 import argparse,math,os
+from zoneinfo import ZoneInfo
 from datetime import datetime,timedelta,timezone
 import requests
 from zeus_quant_engine import STATE_FILE,DATA,OUT,VN,atomic,read_json
@@ -40,17 +41,26 @@ def valid_reservations(previous,now):
         except (TypeError,ValueError):continue
     return reserve
 
+def pre_session(now):
+    """Half-hourly runner, local FX convention. No catch-up after the open."""
+    for key,city,name in (("EU","Europe/London","London"),("US","America/New_York","New York")):
+        local=now.astimezone(ZoneInfo(city))
+        opening=local.replace(hour=8,minute=0,second=0,microsecond=0)
+        if local.weekday()<5 and opening-timedelta(minutes=30)<=local<opening:
+            return key,name,opening.astimezone(VN)
+    return None
+
 def make_plan(snap,previous,now,bootstrap=False):
     output=[];reserve=valid_reservations(previous,now)
-    v=now.astimezone(VN);minute=v.hour*60+v.minute
-    slot="EU" if 865<=minute<=880 else "US" if 1165<=minute<=1180 else None
+    v=now.astimezone(VN)
+    session=pre_session(now)
     def add(key,text,once=False,image=None):
         old=reserve.get(key)
         if old and (once or now-datetime.fromisoformat(old)<timedelta(hours=1)):return False
         reserve[key]=now.isoformat();output.append({"caption":text,"image":image});return True
     assets=snap.get("assets") or {}
     # A single neutral startup confirmation on first rollout. No trading call.
-    if bootstrap:
+    if bootstrap and not session:
         statuses="\n".join(f"{sym}: {fmt((assets.get(sym) or {}).get('action_gate','WAIT'))} | {fmt((assets.get(sym) or {}).get('source','NO_FEED'))}" for sym in SYMS)
         gold=assets.get("XAUUSD") or {}
         image=gold.get("snapshot_image") if gold.get("snapshot_image")=="snapshots/XAUUSD_amd_latest.png" and age_ok(gold,now) else None
@@ -61,8 +71,15 @@ def make_plan(snap,previous,now,bootstrap=False):
         d=assets.get(sym)
         if not isinstance(d,dict):continue
         image=d.get("snapshot_image") if d.get("snapshot_image")=="snapshots/"+sym+"_amd_latest.png" and age_ok(d,now) else None
-        if slot:
-            add(f"BRIEFING:{v.date()}:{slot}:{sym}",caption(sym,d,"BRIEFING",now),True,image)
+        if session:
+            slot,name,opening=session
+            title=f"TRƯỚC PHIÊN {name} · mở {opening:%H:%M} VN"
+            body=caption(sym,d,title,now) if age_ok(d,now) else (
+                f"ZEUS · {sym} · {title}\nĐỨNG NGOÀI — chưa có nến mới được xác nhận. "
+                f"Nguồn {fmt(d.get('source'))} · Nến cuối {fmt(d.get('timestamp_vn'))}")
+            if add(f"BRIEFING:{v.date()}:{slot}:{sym}",body,True,image):
+                output[-1]["deadline"]=opening.isoformat()
+            continue
         if d.get("data_mode")!="LIVE_API" or not age_ok(d,now):continue
         if d.get("action_gate")=="PRE_EXPANSION":
             add(f"{sym}:PRE_EXPANSION",caption(sym,d,"PRE_EXPANSION",now),image=image)
@@ -70,8 +87,13 @@ def make_plan(snap,previous,now,bootstrap=False):
     return output,reserve
 
 def send_plan(msgs,token,chat):
+    confirmed=0
     for msg in msgs:
         try:
+            deadline=msg.get("deadline")
+            if deadline and datetime.now(timezone.utc)>=datetime.fromisoformat(deadline):
+                print("Briefing expired before delivery")
+                continue
             img=msg.get("image")
             if img and img not in {"snapshots/"+sym+"_amd_latest.png" for sym in SYMS}:raise ValueError("Invalid image")
             path=OUT/(img or "")
@@ -83,9 +105,10 @@ def send_plan(msgs,token,chat):
             doc=r.json()
             if r.status_code!=200 or doc.get("ok") is not True or not isinstance(doc.get("result",{}).get("message_id"),int):
                 raise ValueError("Unconfirmed API response")
+            confirmed+=1
         except Exception:
             raise SystemExit("Telegram delivery failed/uncertain; no automatic retry (reservation retained).") from None
-    print("Confirmed",len(msgs),"Telegram messages")
+    print("Confirmed",confirmed,"Telegram messages")
 
 def main():
     p=argparse.ArgumentParser();p.add_argument("step",choices=["plan","send"]);p.add_argument("--bootstrap",action="store_true");a=p.parse_args()
@@ -96,8 +119,9 @@ def main():
         try:
             if not timedelta(0)<=now-datetime.fromisoformat(snap["updated_at"])<=timedelta(minutes=20):raise ValueError
         except (KeyError,TypeError,ValueError):raise SystemExit("Missing/stale scan snapshot; not sent.")
-        msgs,res=make_plan(snap,read_json(DELIVERY,{}),now,a.bootstrap)
+        msgs,res=make_plan(snap,read_json(DELIVERY,{}),now,a.bootstrap and os.getenv("GITHUB_EVENT_NAME")!="push")
         atomic(DELIVERY,res);atomic(PLAN,msgs);print("Planned",len(msgs));return
     msgs=read_json(PLAN,[]);PLAN.unlink(missing_ok=True);send_plan(msgs,token,chat)
 
 if __name__=="__main__":main()
+
