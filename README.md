@@ -29,3 +29,18 @@ GitHub Pages: keep repo private. Private Pages availability depends on plan and 
 
 ## AMD + PNG
 Every successful scan renders a 1200×680 PNG from 48 hours of closed candles, with AMD windows, Asia range, open, observed sweep/reclaim, and model quantiles. AMD Open is the first complete Asian-window candle, distinct from broker daily open used by volatility. Incomplete Asia range is provisional; no reversal trigger before complete range and subsequent confirmed sweep/reclaim. No fabricated intersection with missing Gamma. Telegram uses existing credentials, sendPhoto if a current image exists, text-only NO_FEED if not. No test message or new bot. A dated screenshot is not a live quote.
+
+## ZEUS 4.3+ • Terminal 5 tầng
+
+```sh
+python -m pip install -r requirements-dashboard.txt
+python -m streamlit run zeus_dashboard.py --server.address localhost
+```
+
+Chọn mã và bấm Quét. Terminal đọc lại docs/zeus_radar_state.json mỗi 30 giây. Quét mới chạy engine, ghi snapshot và lịch sử dùng chung. Không đưa ứng dụng lên Internet khi chưa có kiểm soát truy cập. Artifact Actions chỉ có HTML tĩnh và dữ liệu, không tự đồng bộ với máy cá nhân. Có thể giải nén snapshot mới vào docs để xem. Snapshot cũ thiếu context cần quét lại.
+
+- XAUUSD và USTEC cần biến môi trường TWELVE_DATA_API_KEY hoặc CSV M15 có timestamp đóng kèm múi giờ, open, high, low, close. Nên dùng ≥ 1.000 nến. BTCUSD ưu tiên OKX perpetual khi không có CSV. Không commit khóa hay CSV riêng.
+- Bias là trung bình ba thành phần chặn trong ±1, nhân 100. Drift chia 0,35σ H1, vận tốc EMA5 chia σ M15, thay đổi từ mở phiên chia σ H1. Các biến có tương quan. Ngưỡng ±20 mang tính mô tả. Nhịp dùng phân vị thực nghiệm |v| trên 96 nến trước, dấu v×a xác định nhanh/chậm dần. Khoảng nghỉ phiên có thể ảnh hưởng kết quả.
+- HTF dùng tối đa 10 ngày lịch, EQ 45–55%. X nến là vị trí đóng trong 96 nến, Y là thân có dấu chia biên độ, Z là biên độ chia ATR đơn giản 14 nến. RV là căn tổng bình phương log return liên tục. Không suy diễn volume.
+- Options chỉ hiển thị cho OKX khớp mã khi còn hạn. data/gamma_levels.json và data/options_surface.json dùng khóa BTCUSD với source, as_of kèm múi giờ (≤24h), instrument BTC-USDT-SWAP, units USDT. Gamma cần put_wall, gamma_flip, call_wall. Surface nhập sabr_alpha, sabr_rho, sabr_nu, dupire_local_vol_pct từ nhà cung cấp. Kiểm tra metadata không chứng minh tính xác thực. Không tự tính IV từ OHLC.
+- Giữ ngưỡng engine hiện hành. Đếm điều kiện đạt không cấp quyền đặt lệnh. Kiểm tra bằng python -m pytest -q tests/test_dashboard.py tests/test_zeus_math.py.
