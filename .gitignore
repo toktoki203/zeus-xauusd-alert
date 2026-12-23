@@ -1,0 +1,8 @@
+.env
+.env.*
+__pycache__/
+.pytest_cache/
+*.tmp
+.venv/
+data/*.csv
+data/telegram_delivery.json

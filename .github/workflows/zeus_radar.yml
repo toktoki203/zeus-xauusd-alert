@@ -1,0 +1,76 @@
+name: ZEUS Quant Engine Radar
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/zeus_radar.yml'
+  pull_request:
+    paths:
+      - 'zeus_quant_engine.py'
+      - 'zeus_notify.py'
+      - 'tests/**'
+      - '.github/workflows/zeus_radar.yml'
+permissions:
+  contents: read
+concurrency:
+  group: zeus-radar-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  validate:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python -m py_compile zeus_quant_engine.py zeus_notify.py
+      - run: python zeus_quant_engine.py --self-test
+      - run: pytest -q tests/test_zeus_math.py
+  scan:
+    if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch && vars.ZEUS_V43_ENABLED != '0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Scan (no order execution)
+        env:
+          TWELVE_DATA_API_KEY: ${{ secrets.TWELVE_DATA_API_KEY || secrets.TWELVEDATA_API_KEY }}
+          ZEUS_ENABLE_PROXY: ${{ vars.ZEUS_ENABLE_PROXY }}
+        run: python zeus_quant_engine.py --once > /dev/null
+      - name: Private run artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: zeus-radar
+          path: |
+            docs/index.html
+            docs/zeus_radar_state.json
+            docs/signal_history.jsonl
+            docs/snapshots/
+          retention-days: 3
+      - name: Scan health summary
+        run: |
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          from pathlib import Path
+          s=json.loads(Path("docs/zeus_radar_state.json").read_text())
+          print("### Shadow radar — no Telegram / no orders")
+          print("Scan:", s.get("updated_at"))
+          print("| Asset | Source | Mode | Gate | Closed | Snapshot |")
+          print("|---|---|---|---|---|---|")
+          for k,d in s.get("assets",{}).items():
+              print("|"+"|".join(str(x or "—").replace("|","/").replace("\n"," ") for x in (k,d.get("source"),d.get("data_mode"),d.get("action_gate"),d.get("closed_at"),d.get("snapshot_image")))+"|")
+          PY
