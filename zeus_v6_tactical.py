@@ -316,12 +316,16 @@ def _setup_block(setup: Dict[str, Any], *, tracked: bool, gate: str) -> str:
     elif state == "ACTIVE" and setup.get("tp1_hit"):
         title = "ĐÃ CHẠM TP1 · THEO DÕI"
     icon = "🟢" if side == "BUY" else "🔴" if side == "SELL" else "⚪"
-    lines = [f"{icon} {side} · {title} (mô phỏng)",
+    lines = [f"{icon} {side} · {title} (mô phỏng) · THỰC THI {gate}",
+        f"Mã: {telegram_plain(setup.get('id','—'))}",
         f"📍 Entry: {_px(setup.get('entry'))} · {telegram_plain(setup.get('zone_tag','—'))}",
         f"🛑 SL*: {_px(setup.get('sl'))}",
         f"🎯 TP1: {_px(setup.get('tp1'))} (40%)",
         f"🏁 TP2: {_px(setup.get('tp2'))} (swing/chốt)",
         f"📐 R:R ròng tới TP2: 1:{_px(setup.get('rr_net'))}"]
+    ev = setup.get("mc_ev_eff_r")
+    if isinstance(ev, (int,float)) and math.isfinite(ev):
+        lines.append(f"MC EV {ev:+.3f}R · mô phỏng, chưa hiệu chuẩn OOS")
     wkb = setup.get("wkb_reject_pct")
     if isinstance(wkb, (int,float)) and math.isfinite(wkb):
         lines.append(f"WKB {wkb:.0f}% · heuristic, không phải xác suất tránh SL")
