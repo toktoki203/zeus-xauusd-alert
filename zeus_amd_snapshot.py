@@ -63,8 +63,8 @@ def render_snapshot(f,d,path):
                 ax.axhline(v,color=color,linestyle="--",linewidth=.7,alpha=.8);ax.text(1.015,v,f"{name} {v:,.2f}",transform=ax.get_yaxis_transform(),color=color,fontsize=8,va="center");labels.append(v)
     ax.grid(axis="y",alpha=.13);ax.tick_params(colors="#B7C7DE",labelsize=9);ax.xaxis.set_major_formatter(mdates.DateFormatter("%d/%m %H:%M",tz=ZoneInfo("Asia/Ho_Chi_Minh")))
     for sp in ax.spines.values():sp.set_color("#334155")
-    fig.text(.08,.94,f"ZEUS  /  {d.get('symbol')}  ·  {d.get('action_gate','WAIT')}",color="#F4F7FB",fontsize=18,weight="bold")
-    fig.text(.08,.89,f"{d.get('source','Research')}  |  {d.get('timestamp_vn','—')} ICT",color="#A9B9D0",fontsize=10)
+    fig.text(.08,.94,f"ZEUS  /  {d.get('symbol')}  ·  M15 · {d.get('action_gate','WAIT')}",color="#F4F7FB",fontsize=18,weight="bold")
+    fig.text(.08,.89,f"Nến M15 đóng {d.get('timestamp_vn','—')} VN  |  {d.get('source','Research')} · bối cảnh H1",color="#A9B9D0",fontsize=10)
     fig.text(.08,.845,f"R_K {d.get('r_k','—')}   •   W2 Z {d.get('w2_z','—')}   •   {d.get('v43_guard','—')}",color="#EBC676",fontsize=10)
     def px(x):return f"{x:,.2f}" if isinstance(x,(int,float)) else "—"
     fig.text(.79,.65,"MC 72H\nQ10 "+px(d.get("mc_q10"))+"\nQ50 "+px(d.get("mc_q50"))+"\nQ90 "+px(d.get("mc_q90")),color="#CBD5E1",fontsize=10,linespacing=1.6)

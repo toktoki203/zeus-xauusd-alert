@@ -13,6 +13,7 @@ from __future__ import annotations
 import copy
 import html
 import math
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -287,75 +288,96 @@ def attach_v6_plan(
     d["v6_events"] = _clean_json(events)
 
 
+def telegram_plain(text: Any) -> str:
+    """Renderer and transport use plain text consistently; no raw HTML or entity leaks."""
+    return html.unescape(re.sub(r"</?(?:b|code|i|strong|em)>", "", str(text), flags=re.I))
+
+
+def _px(value: Any) -> str:
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+        return f"{value:,.2f}"
+    return "—"
+
+
+def _source(sym: str, d: Dict[str, Any]) -> str:
+    source = str(d.get("source") or sym)
+    if sym == "XAUUSD" and "OANDA" not in source:
+        source += " (không phải OANDA)"
+    return telegram_plain(source)
+
+
+def _setup_block(setup: Dict[str, Any], *, tracked: bool, gate: str) -> str:
+    """One ticket, always explicitly labelled research; tracked state wins over new candidates."""
+    state = str(setup.get("state", "PENDING"))
+    side = str(setup.get("side", "—"))
+    title = {"PENDING": "CHỜ GIÁ VỀ ENTRY", "ACTIVE": "ĐÃ CHẠM ENTRY", "SWING_HOLD": "THEO DÕI SWING"}.get(state, state)
+    if not tracked:
+        title = "ỨNG VIÊN · CHƯA THEO DÕI"
+    elif state == "ACTIVE" and setup.get("tp1_hit"):
+        title = "ĐÃ CHẠM TP1 · THEO DÕI"
+    icon = "🟢" if side == "BUY" else "🔴" if side == "SELL" else "⚪"
+    lines = [f"{icon} {side} · {title} (mô phỏng)",
+        f"📍 Entry: {_px(setup.get('entry'))} · {telegram_plain(setup.get('zone_tag','—'))}",
+        f"🛑 SL*: {_px(setup.get('sl'))}",
+        f"🎯 TP1: {_px(setup.get('tp1'))} (40%)",
+        f"🏁 TP2: {_px(setup.get('tp2'))} (swing/chốt)",
+        f"📐 R:R ròng tới TP2: 1:{_px(setup.get('rr_net'))}"]
+    wkb = setup.get("wkb_reject_pct")
+    if isinstance(wkb, (int,float)) and math.isfinite(wkb):
+        lines.append(f"WKB {wkb:.0f}% · heuristic, không phải xác suất tránh SL")
+    if state=="PENDING":
+        lines.append("Chờ hồi; hết hạn theo tracker, không Buy/Sell đuổi.")
+    lines.append(f"Gate thực thi: {gate} · không xác nhận khớp broker.")
+    return "\n".join(lines)
+
+
 def _format_v6_caption_block(sym: str, d: Dict[str, Any]) -> Optional[str]:
-    """Concise HTML summary (<460 chars) for Telegram photo captions."""
     v6 = d.get("v6_plan")
     if not isinstance(v6, dict):
         return None
     active = d.get("v6_active") if isinstance(d.get("v6_active"), dict) else None
-    lines: List[str] = []
-
+    gate = str(d.get("action_gate","WAIT"))
     if active:
-        st = active.get("state", "PENDING")
-        side = active.get("side", "")
-        tag = "SWING HOLD 🚀" if st == "SWING_HOLD" else ("TP1→BE 🎯" if active.get("tp1_hit") else st)
-        lines.append(
-            f"📌 Lệnh v6 [{tag}]: {side} @ {active['entry']:,.2f} | SL {active['sl']:,.2f} | "
-            f"TP1 {active['tp1']:,.2f} | TP2 {active['tp2']:,.2f}"
-        )
-
+        return _setup_block(active,tracked=True,gate=gate)
     status = v6.get("status")
-    s = v6.get("setup")
-    if status in ("SIGNAL_BUY", "SIGNAL_SELL") and isinstance(s, dict):
-        icon = "🟢 BUY" if s["side"] == "BUY" else "🔴 SELL"
-        lot_hint = "0.01 lot • Phí 0.6$" if sym == "XAUUSD" else f"WKB {s['wkb_reject_pct']:.0f}%"
-        lines.append(f"⚡ <b>v6.0: {icon} ({html.escape(str(v6['regime']))})</b> [{lot_hint}]")
-        lines.append(
-            f"• Entry ({html.escape(str(s['zone_tag']))}): <code>{s['entry']:,.2f}</code> "
-            f"(Breakout <code>{s['breakout_trigger']:,.2f}</code>)"
-        )
-        lines.append(f"• 🔒 SL* Anti-Sweep: <code>{s['sl']:,.2f}</code> (WKB {s['wkb_reject_pct']:.0f}%)")
-        lines.append(
-            f"• TP1 (40%→BE): <code>{s['tp1']:,.2f}</code> | TP2 (Swing): <code>{s['tp2']:,.2f}</code> (1:{s['rr_net']:.2f})"
-        )
-    elif status == "BLOCKED":
-        lines.append(
-            f"⛔ v6.0 BLOCKED ({html.escape(str(v6.get('block_reason', 'SHOCK')))}): "
-            f"Pool {v6['pool_lo']:,.2f}–{v6['pool_hi']:,.2f}"
-        )
-    elif status in ("WATCH", "FILTERED_WAIT") and "watch_buy_above" in v6:
-        lines.append(
-            f"🔍 v6.0 ({html.escape(str(v6['regime']))}): "
-            f"Canh BUY > {v6['watch_buy_above']:,.2f} | SELL < {v6['watch_sell_below']:,.2f}"
-        )
-    return "\n".join(lines) if lines else None
+    setup = v6.get("setup")
+    if status in ("SIGNAL_BUY","SIGNAL_SELL") and isinstance(setup,dict):
+        return _setup_block(setup,tracked=False,gate=gate)
+    if status == "BLOCKED":
+        return f"⛔ v6.0 WAIT · {telegram_plain(v6.get('block_reason','SHOCK'))}\nRange: {_px(v6.get('pool_lo'))}–{_px(v6.get('pool_hi'))}"
+    if status in ("WATCH","FILTERED_WAIT"):
+        return (f"⏸️ v6.0 WAIT · {telegram_plain(v6.get('regime','—'))}\n"
+                f"Quan sát đóng M15: trên {_px(v6.get('watch_buy_above'))} / dưới {_px(v6.get('watch_sell_below'))}")
+    return None
 
 
-def _fit_telegram_caption(base_text: str, extra_block: str, *, active_signal: bool = False, max_len: int = 1000) -> str:
-    """
-    Replace boilerplate placeholder WAIT/no-order text when v6.0 tactical lines exist,
-    keeping honest source caveats & length safely <= max_len (Telegram sendPhoto limit = 1024).
-    """
-    cleaned = base_text
+def _fit_telegram_caption(base_text: str, extra_block: str, *, active_signal: bool=False, max_len: int=1000) -> str:
+    """Prioritize the single ticket; preserve session header and important observation levels."""
+    lines=telegram_plain(base_text).splitlines()
+    title=lines[0] if lines else "ZEUS v6.0"
+    # Keep the actual execution gate, never replace WAIT with a tactical candidate.
+    context=[x for x in lines[1:] if x.startswith(("Nguồn:","Giá:","Giá ","PDH / PDL","Daily Open","Hộp Á","Bias "))][:5]
+    title=title.replace("v4.3+","v6.0 / v4.3+")
+    head=f"{title}\nKhung setup & snapshot: M15 · bối cảnh H1"
     if active_signal:
-        cleaned = cleaned.replace("WAIT / NGHIÊN CỨU", "v6.0 SETUP / NGHIÊN CỨU").replace(" / WAIT (", " / v6.0 SETUP (")
-    for phrase in (
-        "TRẠNG THÁI MÔ HÌNH: WAIT · Chưa có tín hiệu vào lệnh.",
-        "Chưa có xác nhận lệnh; không đuổi giá.",
-        "Chưa có tín hiệu vào lệnh.",
-        "Đứng ngoài theo gate nghiên cứu.",
-    ):
-        cleaned = cleaned.replace(phrase, "")
-    cleaned = "\n".join(line for line in cleaned.splitlines() if line.strip()).strip()
-    candidate = f"{cleaned}\n\n{extra_block}"
-    if len(candidate) <= max_len:
-        return candidate
-    budget = max_len - len(extra_block) - 5
-    if budget > 80:
-        trimmed = cleaned[:budget].rsplit("\n", 1)[0].strip()
-        if trimmed:
-            return f"{trimmed}\n...\n{extra_block}"[:max_len]
-    return candidate[:max_len]
+        head+="\nv6.0 SETUP = nghiên cứu, không phải PASS thực thi"
+    core=f"{head}\n\n{extra_block}"
+    for line in context:
+        if len(core)+len(line)+1<=max_len:
+            core+="\n"+line
+    return core[:max_len]
+
+
+def _event_text(ev: Dict[str, Any]) -> str:
+    text=telegram_plain(ev.get("text",""))
+    # Existing tracker states reflect the research feed, not a broker order.
+    for old,new in (("ĐÃ KHỚP","GIÁ CHẠM ENTRY (mô phỏng)"),("HỦY LỆNH","HỦY SETUP"),
+                    ("CẮT LỆNH NGAY (BOUNCE ĐẢO CHIỀU CỰC MẠNH)","CẢNH BÁO ĐẢO CHIỀU"),
+                    ("Đóng tại","Mô phỏng thoát tại"),("CHỐT TOÀN BỘ","MÔ PHỎNG CHỐT TOÀN BỘ"),
+                    ("Chốt 40%","Mô phỏng chốt 40%"),("dời SL về","SL mô phỏng về"),
+                    ("Chốt thêm 30%","Mô phỏng chốt thêm 30%")):
+        text=text.replace(old,new)
+    return text
 
 
 def enhance_notify_plan(
@@ -411,7 +433,9 @@ def enhance_notify_plan(
             is_sig = isinstance(d.get("v6_plan"), dict) and d["v6_plan"].get("status") in ("SIGNAL_BUY", "SIGNAL_SELL")
             item["caption"] = _fit_telegram_caption(cap, block, active_signal=bool(is_sig or d.get("v6_active")), max_len=1000)
             if is_sig:
-                covered_new_setup.add(matched_sym)
+                shown=d.get("v6_active") or (d.get("v6_plan") or {}).get("setup")
+                if isinstance(shown,dict) and shown.get("id"):
+                    covered_new_setup.add(f"{shown['id']}:NEW_SETUP")
 
     # 2. Dispatch actionable Setup Trigger & Lifecycle Trade Management Events (at-most-once via reserve)
     for sym, d in assets.items():
@@ -435,19 +459,24 @@ def enhance_notify_plan(
                 continue
             kind = str(ev.get("kind", ""))
             # Avoid duplicate notification if exact same message run already delivered Start-of-Day/Session card with same NEW_SETUP
-            if kind == "NEW_SETUP" and sym in covered_new_setup:
+            if kind == "NEW_SETUP" and ev.get("event_id") in covered_new_setup:
                 new_reserve[rkey] = now_iso
                 continue
 
             v6 = d.get("v6_plan") or {}
-            block = _format_v6_caption_block(sym, d) or ""
-            header = f"🔔 <b>ZEUS v6.0 • {sym}</b> | {html.escape(source_note)}\n⏰ M15: {html.escape(str(d.get('timestamp_vn', '')))}"
-            msg_parts = [header, str(ev.get("text", ""))]
-            if kind == "NEW_SETUP" and block:
-                msg_parts.append(block)
-            elif isinstance(v6, dict) and v6.get("amd_phase"):
-                msg_parts.append(f"• AMD: {html.escape(str(v6['amd_phase']))} | VR(2)={v6.get('vr2')} | ER={v6.get('wavelet_er')}")
-            caption_txt = "\n\n".join(p for p in msg_parts if p)[:1000]
+            header = (f"🔔 ZEUS v6.0 · {sym} | M15\n"
+                      f"⏰ Nến đóng: {d.get('timestamp_vn','—')} GMT+7\n"
+                      f"Nguồn: {_source(sym,d)}")
+            if kind == "NEW_SETUP":
+                # Match event id to the precise shown setup, not a subsequent candidate.
+                candidates=(d.get("v6_active"),v6.get("setup"),v6.get("setup_candidate"))
+                exact=next((x for x in candidates if isinstance(x,dict) and
+                            f"{x.get('id')}:NEW_SETUP"==ev.get("event_id")),None)
+                body=_setup_block(exact,tracked=exact is d.get("v6_active"),gate=str(d.get("action_gate","WAIT"))) if exact else (
+                    _event_text(ev)+"\nỨng viên mô phỏng · không xác nhận khớp broker.")
+            else:
+                body=_event_text(ev)+"\nMô phỏng theo nguồn giá; không phải lệnh broker."
+            caption_txt=f"{header}\n\n{body}"[:1000]
 
             use_img = img if (kind in ("NEW_SETUP", "FILLED", "SWING_HOLD", "STRONG_BOUNCE_EXIT") and img) else None
             new_reserve[rkey] = now_iso
