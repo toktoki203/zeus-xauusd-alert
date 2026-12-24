@@ -1,0 +1,50 @@
+name: ZEUS Hourly Combined Report
+on:
+  schedule:
+    - cron: '10 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: zeus-hourly-report-main
+  cancel-in-progress: false
+jobs:
+  report:
+    if: github.repository == 'toktoki203/zeus-xauusd-alert' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Compute hour reservation
+        id: hour
+        run: |
+          echo "key=zeus-hourly-v1-$(date -u +'%Y-%m-%d-%H')" >> "$GITHUB_OUTPUT"
+          mkdir -p /tmp/zeus-hourly-reservation
+      - name: Restore same-hour delivery reservation
+        id: restore
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/zeus-hourly-reservation
+          key: ${{ steps.hour.outputs.key }}
+      - name: Reserve one report per hour
+        if: steps.restore.outputs.cache-hit != 'true'
+        run: date -u > /tmp/zeus-hourly-reservation/reserved
+      - name: Save reservation before sending
+        id: reserve
+        if: steps.restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: /tmp/zeus-hourly-reservation
+          key: ${{ steps.hour.outputs.key }}
+      - name: Send combined status to private Telegram
+        if: steps.restore.outputs.cache-hit != 'true' && steps.reserve.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.QUANT_PRIVATE_TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.QUANT_PRIVATE_TELEGRAM_CHAT_ID }}
+          ICT_ENDPOINT: ${{ secrets.ZEUS_ICT_STATUS_URL }}
+        run: python zeus_hourly_report.py
