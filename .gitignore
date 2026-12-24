@@ -11,3 +11,4 @@ data/amd_snapshot.png
 data/amd_state.json
 data/squeeze_state.json
 data/daily/
+data/replay_run/
