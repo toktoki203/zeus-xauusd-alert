@@ -6,15 +6,12 @@ import json
 import math
 import os
 import pathlib
-import subprocess
-import tempfile
 import time
 import urllib.request
 import uuid
 
 UTC = dt.timezone.utc
 VN = dt.timezone(dt.timedelta(hours=7))
-REPO = "toktoki203/zeus-xauusd-alert"
 
 def finite(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
@@ -59,23 +56,10 @@ def ict_load(endpoint, token):
         raise ValueError("ICT snapshot rejected")
     return d
 
-def gh(*args):
-    return subprocess.check_output(["gh", *args], stderr=subprocess.DEVNULL, timeout=60)
-
 def quant_load():
-    # Only an actual main-branch artifact produced by the existing radar.
-    raw = json.loads(gh("api", "-X", "GET", f"repos/{REPO}/actions/artifacts",
-                        "-f", "name=zeus-radar", "-f", "per_page=20"))
-    candidates = [a for a in raw.get("artifacts", []) if a.get("name")=="zeus-radar"
-                  and not a.get("expired") and (a.get("workflow_run") or {}).get("head_branch")=="main"]
-    if not candidates:
-        raise ValueError("no main radar artifact")
-    a = max(candidates, key=lambda x: x["created_at"])
-    rid = str(a["workflow_run"]["id"])
-    with tempfile.TemporaryDirectory() as tmp:
-        gh("run", "download", rid, "--repo", REPO, "--name", "zeus-radar", "--dir", tmp)
-        state = json.loads((pathlib.Path(tmp)/"zeus_radar_state.json").read_text())
-    return state
+    if os.environ.get("SCAN_OK") != "true":
+        raise ValueError("current radar scan did not complete")
+    return json.loads(pathlib.Path("docs/zeus_radar_state.json").read_text())
 
 def ict_lines(i, now):
     t = stamp(i.get("closed_ms"))
