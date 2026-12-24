@@ -65,3 +65,16 @@ def test_legacy_markup_removed_at_transport():
         assert post.call_args.kwargs["json"]["text"]=="WAIT & 12"
         assert "parse_mode" not in post.call_args.kwargs["json"]
     assert telegram_plain("M15 < 3670")=="M15 < 3670"
+
+
+def test_session_watch_retains_source_and_wait():
+    t,snap=fixture()
+    d=snap["assets"]["XAUUSD"]
+    d["v6_active"]=None
+    d["v6_events"]=[]
+    d["v6_plan"]={"status":"WATCH","watch_buy_above":3635.7,"watch_sell_below":3617.85}
+    base="ZEUS · XAUUSD | TRONG PHIÊN London\nWAIT / NGHIÊN CỨU · Nguồn Twelve Data XAU/USD (không phải OANDA)\nGiá 3,634.76 · Nến M15 đóng 10:45"
+    o,_=enhance_notify_plan(snap,{},t,[{"caption":base,"image":"snapshots/XAUUSD_amd_latest.png"}],{})
+    c=o[0]["caption"]
+    assert "không phải OANDA" in c and "WAIT" in c and "M15" in c
+    assert "Entry:" not in c

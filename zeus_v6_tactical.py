@@ -356,7 +356,7 @@ def _fit_telegram_caption(base_text: str, extra_block: str, *, active_signal: bo
     lines=telegram_plain(base_text).splitlines()
     title=lines[0] if lines else "ZEUS v6.0"
     # Keep the actual execution gate, never replace WAIT with a tactical candidate.
-    context=[x for x in lines[1:] if x.startswith(("Nguồn:","Giá:","Giá ","PDH / PDL","Daily Open","Hộp Á","Bias "))][:5]
+    context=[x for x in lines[1:] if x.startswith(("Nguồn:","Giá:","Giá ","PDH / PDL","Daily Open","Hộp Á","Bias ")) or "Nguồn " in x][:5]
     title=title.replace("v4.3+","v6.0 / v4.3+")
     head=f"{title}\nKhung setup & snapshot: M15 · bối cảnh H1"
     if active_signal:
