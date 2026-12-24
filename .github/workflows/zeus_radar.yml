@@ -24,6 +24,8 @@ on:
         required: false
       ZEUS_SITE_SERVICE_TOKEN:
         required: false
+      ZEUS_ICT_STATUS_URL:
+        required: false
   push:
     branches: [main]
     paths:
@@ -199,3 +201,37 @@ jobs:
         env:
           ZEUS_SITE_SERVICE_TOKEN: ${{ secrets.ZEUS_SITE_SERVICE_TOKEN }}
         run: python zeus_site_publish.py
+
+      # Separate status channel: never alters existing setup/event delivery.
+      - name: Compute combined report hour
+        id: hourly
+        if: always() && !cancelled() && github.ref == 'refs/heads/main' && github.repository == 'toktoki203/zeus-xauusd-alert' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        run: |
+          echo "key=zeus-hourly-v1-$(date -u +'%Y-%m-%d-%H')" >> "$GITHUB_OUTPUT"
+          mkdir -p /tmp/zeus-hourly-reservation
+      - name: Restore same-hour report reservation
+        id: hourly_restore
+        if: always() && !cancelled() && steps.hourly.outcome == 'success'
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/zeus-hourly-reservation
+          key: ${{ steps.hourly.outputs.key }}
+      - name: Prepare one report per hour
+        id: hourly_prepare
+        if: always() && !cancelled() && steps.hourly_restore.outcome == 'success' && steps.hourly_restore.outputs.cache-hit != 'true'
+        run: date -u > /tmp/zeus-hourly-reservation/reserved
+      - name: Save hourly reservation before sending
+        id: hourly_reserve
+        if: always() && !cancelled() && steps.hourly_prepare.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: /tmp/zeus-hourly-reservation
+          key: ${{ steps.hourly.outputs.key }}
+      - name: Deliver combined hourly status
+        if: always() && !cancelled() && steps.hourly_reserve.outcome == 'success'
+        env:
+          SCAN_OK: ${{ steps.scan.outcome == 'success' }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.QUANT_PRIVATE_TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.QUANT_PRIVATE_TELEGRAM_CHAT_ID }}
+          ICT_ENDPOINT: ${{ secrets.ZEUS_ICT_STATUS_URL }}
+        run: python zeus_hourly_report.py
