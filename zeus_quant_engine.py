@@ -437,6 +437,15 @@ def run_cycle(*,uploads=None,live_okx=True,force_briefing=False,offline=False):
                 d["rule_matrix"].append({"rule":"HTF EQ chop","status":"BLOCK" if d["amd_plan"]["in_eq_chop"] else "UNVERIFIED" if d["amd_plan"]["htf_pos_pct"] is None else "CONTEXT","value":d["amd_plan"]["htf_zone"]})
                 from zeus_v6_tactical import attach_v6_plan
                 attach_v6_plan(d, f, sym, t, data_dir=DATA, offline=offline)
+                # Independent private evidence capture; failure cannot change signal decisions.
+                if not offline and os.getenv("ZEUS_REPLAY_CAPTURE") == "1":
+                    try:
+                        from zeus_replay_audit import capture_frame
+                        capture_frame(f, d, sym, DATA / "replay_run", captured_at=now().isoformat(),
+                                      run_id=os.getenv("GITHUB_RUN_ID", ""), sha=os.getenv("GITHUB_SHA", ""))
+                    except Exception as audit_exc:
+                        import sys
+                        print("ZEUS_REPLAY_CAPTURE_FAILED " + sym + " " + type(audit_exc).__name__, file=sys.stderr)
                 if not offline:
                     from zeus_amd_snapshot import render_snapshot
                     try:

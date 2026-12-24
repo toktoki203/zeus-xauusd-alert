@@ -125,6 +125,7 @@ jobs:
         env:
           TWELVE_DATA_API_KEY: ${{ secrets.TWELVE_DATA_API_KEY || secrets.TWELVEDATA_API_KEY }}
           ZEUS_ENABLE_PROXY: ${{ vars.ZEUS_ENABLE_PROXY }}
+          ZEUS_REPLAY_CAPTURE: ${{ github.ref == 'refs/heads/main' && '1' || '0' }}
         run: python zeus_quant_engine.py --once > /dev/null
       - name: Save v6 setup tracker state
         if: steps.scan.outcome == 'success' && github.ref == 'refs/heads/main'
@@ -143,6 +144,7 @@ jobs:
             docs/zeus_radar_state.json
             docs/signal_history.jsonl
             docs/snapshots/
+            data/replay_run/
           retention-days: 3
       - name: Scan health summary
         run: |
