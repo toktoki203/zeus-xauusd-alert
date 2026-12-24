@@ -3,11 +3,20 @@ on:
   schedule:
     - cron: '*/30 * * * *'
   workflow_dispatch:
+    inputs:
+      route_check:
+        description: 'Send one neutral Quant delivery test; do not scan or change tracker'
+        type: boolean
+        default: false
   workflow_call:
     secrets:
       TELEGRAM_BOT_TOKEN:
-        required: true
+        required: false
       TELEGRAM_CHAT_ID:
+        required: false
+      QUANT_PRIVATE_TELEGRAM_BOT_TOKEN:
+        required: true
+      QUANT_PRIVATE_TELEGRAM_CHAT_ID:
         required: true
       TWELVE_DATA_API_KEY:
         required: false
@@ -49,8 +58,45 @@ jobs:
       - run: python -m py_compile zeus_*.py
       - run: python zeus_quant_engine.py --self-test
       - run: python -m pytest -q tests
+  route_check:
+    if: github.event_name == 'workflow_dispatch' && inputs.route_check == true && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      TELEGRAM_BOT_TOKEN: ${{ secrets.QUANT_PRIVATE_TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.QUANT_PRIVATE_TELEGRAM_CHAT_ID }}
+    steps:
+      - name: Verify private bot and send one neutral test
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json, os, urllib.request
+          token = os.environ.get("TELEGRAM_BOT_TOKEN", "")
+          chat_id = os.environ.get("TELEGRAM_CHAT_ID", "")
+          if not token or not chat_id.isdigit():
+              raise SystemExit("Private route missing or invalid")
+          def call(method, payload):
+              try:
+                  req = urllib.request.Request("https://api.telegram.org/bot" + token + "/" + method,
+                      data=json.dumps(payload).encode(), headers={"Content-Type": "application/json"}, method="POST")
+                  with urllib.request.urlopen(req, timeout=15) as response:
+                      body = json.load(response)
+                  if not body.get("ok"):
+                      raise ValueError("Telegram rejected")
+                  return body["result"]
+              except Exception:
+                  raise SystemExit("Telegram route verification failed; no retry")
+          bot = call("getMe", {})
+          chat = call("getChat", {"chat_id": chat_id})
+          if bot.get("username", "").lower() != "zeus_zc_quant_bot" or chat.get("type") != "private" or str(chat.get("id")) != chat_id:
+              raise SystemExit("Bot or recipient mismatch; no test sent")
+          res = call("sendMessage", {"chat_id": chat_id, "text": "✅ [TEST 1/2] ZEUS Quant 6.0 · GitHub radar\nKết nối thông báo đã hoạt động. Đây là tin kiểm tra, không phải tín hiệu giao dịch."})
+          if str(res.get("chat", {}).get("id")) != chat_id or res.get("from", {}).get("id") != bot.get("id"):
+              raise SystemExit("Telegram response identity mismatch")
+          print("QUANT_PRIVATE_ROUTE_ACK message_id=" + str(res["message_id"]) + " sender=@zeus_zc_quant_bot chat=private")
+          PY
   scan:
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && !(github.event_name == 'workflow_dispatch' && inputs.route_check == true)
     runs-on: ubuntu-latest
     timeout-minutes: 12
     permissions:
@@ -123,8 +169,8 @@ jobs:
         id: plan
         if: github.ref == 'refs/heads/main'
         env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.QUANT_PRIVATE_TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.QUANT_PRIVATE_TELEGRAM_CHAT_ID }}
           BOOTSTRAP: ${{ github.event_name == 'push' && github.run_attempt == 1 }}
         run: |
           if [ "$BOOTSTRAP" = "true" ]; then python zeus_notify.py plan --bootstrap; else python zeus_notify.py plan; fi
@@ -139,11 +185,11 @@ jobs:
         with:
           path: data/telegram_delivery.json
           key: zeus-v43-delivery-v1-${{ github.run_id }}-${{ github.run_attempt }}
-      - name: Deliver via existing Telegram bot
+      - name: Deliver via private ZEUS bot
         if: steps.plan.outputs.ready == 'true'
         env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.QUANT_PRIVATE_TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.QUANT_PRIVATE_TELEGRAM_CHAT_ID }}
         run: python zeus_notify.py send
 
       - name: Publish latest scan to private ZEUS Site
