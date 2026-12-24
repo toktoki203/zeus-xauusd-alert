@@ -253,8 +253,8 @@ def draw(d,outfile,result=None,timeline=None):
         return ax
     try:
         ft(.05,.958,'Z E U S   /   Q U A N T   D E S K',color=gold,fontsize=12,weight='bold')
-        ft(.05,.914,'XAU/USD   |   Kế hoạch AMD cả ngày',fontsize=29,weight='bold')
-        ft(.05,.88,f'Twelve Data · M15 đóng {closed:%H:%M %d/%m/%Y} VN · Không phải OANDA',fontsize=13,color=mut)
+        ft(.05,.914,'XAU/USD | M15 · Kế hoạch AMD cả ngày',fontsize=29,weight='bold')
+        ft(.05,.88,f'Nến M15 đóng {closed:%H:%M %d/%m/%Y} VN · Bối cảnh H1 · Twelve Data (không phải OANDA)',fontsize=13,color=mut)
         ft(.95,.94,'WAIT',fontsize=22,color=gold,weight='bold',ha='right')
         ft(.95,.906,f'{fmt(p)} USD/oz',fontsize=17,ha='right')
         asia='BIÊN Á ĐÃ CHỐT' if a.get('asia_complete') is True else 'BIÊN Á TẠM'

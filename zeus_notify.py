@@ -21,7 +21,7 @@ def caption(sym,d,kind,now):
     def v(k):return fmt(d.get(k))
     def av(k,other=None):return fmt(a.get(k,d.get(other or k)))
     return (f"ZEUS v4.3+ · {sym} — {kind} / {d.get('action_gate','WAIT')} ({now.astimezone(VN):%H:%M %d/%m})\n"
-      f"Nguồn: {v('source')} | {v('data_mode')}\nGiá: {v('price')} · Nến đóng {v('timestamp_vn')} ICT\n"
+      f"Nguồn: {v('source')} | {v('data_mode')}\nGiá: {v('price')} · Nến M15 đóng {v('timestamp_vn')} VN\n"
       f"AMD {av('amd_phase')} | RK {v('r_k')} | W2 {v('w2_z')} | VR {v('vr_t')}\n"
       f"{analysis_line(a)}"
       f"Regime {v('regime')} | Guard {v('v43_guard')}\n"
@@ -68,7 +68,7 @@ def in_session_caption(d,now,name):
     a=d.get("amd_plan") or {}
     return (f"ZEUS · XAUUSD | TRONG PHIÊN {name} · {now.astimezone(VN):%H:%M %d/%m} VN\n"
         f"WAIT / NGHIÊN CỨU · Nguồn {fmt(d.get('source'))} (không phải OANDA)\n"
-        f"Giá {fmt(d.get('price'))} · Nến đóng {fmt(d.get('timestamp_vn'))}\n"
+        f"Giá {fmt(d.get('price'))} · Nến M15 đóng {fmt(d.get('timestamp_vn'))}\n"
         f"AMD {fmt(a.get('amd_phase'))} | R_K {fmt(d.get('r_k'))} | W2 {fmt(d.get('w2_z'))} | VR {fmt(d.get('vr_t'))}\n"
         f"Guard {fmt(d.get('v43_guard'))} · Bias {fmt(a.get('bias'))}\n"
         f"Hộp Á {fmt(a.get('asia_low'))} – {fmt(a.get('asia_high'))} | EQ {fmt(a.get('asia_eq'))}\n"
@@ -104,7 +104,7 @@ def daily_amd_caption(d,now,kind="AMD NGÀY"):
         x=a.get(k)
         return "–".join(fmt(y) for y in x) if isinstance(x,list) and len(x)==2 else "chưa xác nhận"
     return (f"ZEUS v4.3+ · XAUUSD — {kind} ({now.astimezone(VN):%H:%M %d/%m})\n"
-        f"Nguồn: {fmt(d.get('source'))} (không phải OANDA). Nến đóng: {fmt(d.get('timestamp_vn'))} VN\n"
+        f"Nguồn: {fmt(d.get('source'))} (không phải OANDA). Nến M15 đóng: {fmt(d.get('timestamp_vn'))} VN\n"
         f"Giá {fmt(d.get('price'))} · Pha AMD {v('amd_phase')} · Gate {fmt(d.get('action_gate'))}\n"
         f"{analysis_line(a)}"
         f"PDH / PDL (ngày nghiên cứu): {v('pdh')} / {v('pdl')}\n"
@@ -186,6 +186,7 @@ def make_plan(snap,previous,now,bootstrap=False,allow_daily=True):
     return output,reserve
 
 def send_plan(msgs,token,chat):
+    from zeus_v6_tactical import telegram_plain
     confirmed=0
     for msg in msgs:
         try:
@@ -200,9 +201,9 @@ def send_plan(msgs,token,chat):
                 raise ValueError("Required AMD image is missing")
             if img and path.is_file():
                 with path.open("rb") as photo:
-                    r=requests.post("https://api.telegram.org/bot"+token+"/sendPhoto",data={"chat_id":chat,"caption":msg["caption"]},files={"photo":photo},timeout=25)
+                    r=requests.post("https://api.telegram.org/bot"+token+"/sendPhoto",data={"chat_id":chat,"caption":telegram_plain(msg["caption"])[:1000]},files={"photo":photo},timeout=25)
             else:
-                r=requests.post("https://api.telegram.org/bot"+token+"/sendMessage",json={"chat_id":chat,"text":msg["caption"]},timeout=15)
+                r=requests.post("https://api.telegram.org/bot"+token+"/sendMessage",json={"chat_id":chat,"text":telegram_plain(msg["caption"])[:1000]},timeout=15)
             doc=r.json()
             if r.status_code!=200 or doc.get("ok") is not True or not isinstance(doc.get("result",{}).get("message_id"),int):
                 raise ValueError("Unconfirmed API response")
