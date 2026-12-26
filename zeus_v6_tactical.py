@@ -326,7 +326,7 @@ def attach_v6_plan(
                 if ev.get("fvg_high") is not None:detail+=f"\nFVG {_px(ev.get('fvg_low'))}–{_px(ev.get('fvg_high'))}"
                 if ev.get("pattern"):detail+=" · "+str(ev["pattern"])
                 if oi.get("status")=="OI_OBSERVED":
-                    detail+=f"\nOI Bybit: {_px(oi.get('value'))} BTC · Δ {_px(oi.get('delta_pct'))}% · {str(oi.get('as_of'))[:16]} UTC"
+                    detail+=f"\nOI Bybit: {_px(oi.get('value'))} BTC · Δ {_px(oi.get('oi_elapsed_minutes'))}m {_px(oi.get('delta_pct'))}% · {str(oi.get('as_of'))[:16]} UTC (context; first-seen unverified)"
                 else: detail+="\nOI Bybit: chưa đủ dữ liệu"
                 events.append(dict(event_id=f"BYBIT:{tf}:{ev['closed_at']}:{kind}",symbol=sym,kind="EARLY_REVERSAL",
                     tf=tf,closed_at=ev["closed_at"],text=label+"\n"+detail+"\nWATCH nghiên cứu; không phải lệnh, không chứng minh volume giả."))

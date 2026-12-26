@@ -57,7 +57,7 @@ def render_crypto_snapshot(f,d,path):
     fig.text(.79,.71,"EARLY REVERSAL",color="#e2e8f0",fontsize=10,weight="bold")
     fig.text(.79,.66,"M30: "+str(m.get("status","WAIT")).replace("_"," "),color="#f1b96a",fontsize=8,wrap=True)
     fig.text(.79,.60,"M15: "+str(er.get("M15",{}).get("status","WAIT")).replace("_"," "),color="#94a3b8",fontsize=8,wrap=True)
-    fig.text(.79,.49,"OI BYBIT (BTC)\n"+v(oi.get("value"))+"\nΔ M15 "+v(oi.get("delta_pct"))+"%",color="#cbd5e1",fontsize=10,linespacing=1.5)
+    fig.text(.79,.49,"OI BYBIT (BTC)\n"+v(oi.get("value"))+"\nΔ "+v(oi.get("oi_elapsed_minutes"))+"m: "+v(oi.get("delta_pct"))+"%",color="#cbd5e1",fontsize=10,linespacing=1.5)
     quote=d.get("latest_quote") or {}
     if quote.get("status")=="OBSERVED":
         qt=pd.Timestamp(quote["api_time"]).tz_convert(VN)

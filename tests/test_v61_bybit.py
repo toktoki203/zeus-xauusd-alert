@@ -99,3 +99,12 @@ def test_get_ticker_response_schema_no_top_level_symbol():
     with patch("zeus_bybit.urlopen",return_value=response) as request:
         assert get_ticker(t)["last_price"]==50123.45
         assert request.call_args.args[0].full_url.startswith("https://api.bybit.com/v5/market/tickers?")
+
+def test_oi_elapsed_and_historical_availability():
+    f=make_bars().tail(2)
+    oi=pd.Series([100.,90.], index=[f.index[0]-pd.Timedelta(minutes=15),f.index[-1]])
+    oi.attrs["retrieved_at"]="2026-12-26T05:36:00Z"
+    context=oi_context(f,oi)
+    assert context["delta_pct"]==-10.0 and context["oi_elapsed_minutes"]==30
+    assert context["price_oi_aligned"] is False and context["interpretation"]=="CONTEXT_ONLY"
+    assert context["retrieved_at"]==oi.attrs["retrieved_at"] and "unverified" in context["availability"]

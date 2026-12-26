@@ -108,7 +108,9 @@ def get_open_interest(t, last_close):
     if not rows:raise BybitFeedError("NO_OI")
     s=pd.Series(rows,dtype=float,name="oi_btc")
     s.index=pd.to_datetime(s.index,unit="ms",utc=True)
-    return s.sort_index()
+    s=s.sort_index()
+    s.attrs["retrieved_at"]=pd.Timestamp.now(tz="UTC").isoformat()
+    return s
 
 def merge_oi(f, oi):
     """Only backwards, age <= 15m; no fill from future or another venue."""
@@ -126,7 +128,12 @@ def oi_context(f,oi):
     a,b=m.iloc[-2],m.iloc[-1]
     change=100*(b.oi_btc/a.oi_btc-1)
     price=100*(b.close/a.close-1)
-    direction="PRICE_UP_OI_DOWN · possible covering/closures" if price>0 and change<0 else "CONTEXT_ONLY"
+    elapsed=(b.oi_timestamp-a.oi_timestamp).total_seconds()/60
+    # Observation time is not publication first-seen time. Avoid interpreting mismatched time spans.
+    aligned=(a.oi_timestamp==m.index[-2] and b.oi_timestamp==m.index[-1])
+    direction="PRICE_UP_OI_DOWN · possible covering/closures" if aligned and price>0 and change<0 else "CONTEXT_ONLY"
     return {"status":"OI_OBSERVED","source":"Bybit","unit":"BTC","value":float(b.oi_btc),
             "as_of":b.oi_timestamp.isoformat(),"previous_as_of":a.oi_timestamp.isoformat(),
-            "delta_pct":round(float(change),3),"price_delta_pct":round(float(price),3),"interpretation":direction}
+            "delta_pct":round(float(change),3),"oi_elapsed_minutes":elapsed,"price_delta_pct":round(float(price),3),
+            "price_oi_aligned":bool(aligned),"retrieved_at":oi.attrs.get("retrieved_at"),
+            "availability":"Historical observation timestamp; publication first-seen time unverified", "interpretation":direction}

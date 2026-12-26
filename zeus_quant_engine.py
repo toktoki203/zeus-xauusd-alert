@@ -454,7 +454,7 @@ def run_cycle(*,uploads=None,live_okx=True,force_briefing=False,offline=False):
                         if not isinstance(stage,dict) or tf not in ("M15","M30"):continue
                         chart=f if tf=="M15" else m30(f)
                         for event in stage.get("events",[]):
-                            # Only OI observable at or before that event, not latest values applied retrospectively.
+                            # Historical OI observation timestamp at/before event; actual publication time unverified.
                             event["oi"]=oi_context(chart.loc[:pd.Timestamp(event["closed_at"])],oi)
                     if oi_error:d["open_interest"]["reason"]=oi_error
                     d["snapshot_timeframe"]="M30"
