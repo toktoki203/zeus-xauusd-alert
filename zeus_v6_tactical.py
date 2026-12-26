@@ -85,7 +85,7 @@ def compute_v6_tactical(f: pd.DataFrame, d: Dict[str, Any], sym: str, t: datetim
     if len(h1) < 20:
         h1 = aggregate(f, 1, 0)
     if len(h1) < 12:
-        return {"version": "6.1", "status": "INSUFFICIENT_H1", "verdict": "WAIT", "regime": "COMPRESSION"}
+        return {"version": "6.1" if sym=="BTCUSD" else "6.0", "status": "INSUFFICIENT_H1", "verdict": "WAIT", "regime": "COMPRESSION"}
 
     qm = evaluate_quantum_state(h1, f, QuantumConfig())
     smc = qm["smc"]
@@ -107,7 +107,7 @@ def compute_v6_tactical(f: pd.DataFrame, d: Dict[str, Any], sym: str, t: datetim
     min_risk = max(1.0, 0.0012 * p0) if sym != "XAUUSD" else max(1.0, 0.45 * atr15)
 
     out: Dict[str, Any] = {
-        "version": "6.1",
+        "version": "6.1" if sym=="BTCUSD" else "6.0",
         "regime": regime,
         "verdict": verdict,
         "block_reason": qm["block_reason"],
@@ -250,25 +250,27 @@ def attach_v6_plan(
     Preserves all frozen v4.3 top-level schema fields intact.
     """
     v6 = compute_v6_tactical(f, d, sym, t)
-    from zeus_bybit import SOURCE as BYBIT_SOURCE, INSTRUMENT as BYBIT_INSTRUMENT
-    exact_crypto=sym=="BTCUSD" and d.get("source")==BYBIT_SOURCE and d.get("data_mode")=="LIVE_API"
+    from zeus_quant_engine import TD_BTC_SOURCE, TD_BTC_BASIS
+    exact_crypto=sym=="BTCUSD" and d.get("source")==TD_BTC_SOURCE and d.get("data_mode")=="ALTERNATE"
     early=d.get("early_reversal") if exact_crypto else None
     if exact_crypto:
         stages=[(early or {}).get(tf,{}) for tf in ("M15","M30")]
         candidate=v6.get("setup_candidate")
         if candidate:
-            if not all(x.get("status") for x in stages) or any(x.get("status")=="NO_VOLUME_OR_WARMUP" for x in stages):
-                v6.update(status="FILTERED_WAIT",setup=None,setup_candidate=None,block_reason="BYBIT_VOLUME_UNAVAILABLE")
+            if d.get("stale") or not all(x.get("status") for x in stages) or any(x.get("status")=="NO_VOLUME_OR_WARMUP" for x in stages):
+                v6.update(status="FILTERED_WAIT",setup=None,setup_candidate=None,block_reason="TWELVE_VOLUME_UNAVAILABLE")
             elif candidate["side"]=="BUY" and any(x.get("veto_long") for x in stages):
                 v6.update(status="FILTERED_WAIT",setup=None,setup_candidate=None,block_reason="EARLY_TRAP_VETO_LONG")
-            elif candidate["side"]=="SELL" and any(x.get("veto_long") or x.get("status")=="PUMP_FAIL" for x in stages) and not any(x.get("status")=="MSS_FVG_CONFIRMED" for x in stages):
+            elif candidate["side"]=="SELL" and any(x.get("veto_long") or x.get("status")=="PUMP_FAIL" for x in stages):
                 v6.update(status="FILTERED_WAIT",setup=None,setup_candidate=None,block_reason="WAIT_MSS_FVG")
             elif (candidate.get("mc_ev_eff_r", -1) < 0.10 or (candidate.get("mc_lcb_95_r") or 0) <= 0 or candidate["rr_net"] < 2.0 or candidate["cost_usd"] / max(candidate["risk"], 1e-9) > 0.15):
                 v6.update(status="FILTERED_WAIT",setup=None,setup_candidate=None,block_reason="BTC_RESEARCH_COST_EV_GATE")
             else:
-                candidate["source_basis"]=BYBIT_INSTRUMENT
-                candidate["id"]+=":BYBIT"
+                candidate["source_basis"]=TD_BTC_BASIS
+                candidate["id"]+=":TD"
         v6["early_reversal"]={tf:x.get("status") for tf,x in zip(("M15","M30"),stages)}
+    elif sym=="BTCUSD":
+        v6.update(status="FILTERED_WAIT",setup=None,setup_candidate=None,block_reason="UNVERIFIED_CRYPTO_SOURCE")
     d["v6_plan"] = v6
     events: List[Dict[str, Any]] = []
     active_for_sym: Optional[Dict[str, Any]] = None
@@ -280,12 +282,12 @@ def attach_v6_plan(
         tracker = load_tracker_state(state_file)
         sym_setups = list(tracker.get(sym, []))
         if exact_crypto:
-            # Never replay old OKX/spot/unknown setups on a different Bybit price series.
-            legacy=[x for x in sym_setups if x.get("source_basis")!=BYBIT_INSTRUMENT]
+            # Never replay old OKX or unlabelled setups on a different Twelve Data price series.
+            legacy=[x for x in sym_setups if x.get("source_basis")!=TD_BTC_BASIS]
             if legacy:
                 tracker.setdefault("BTCUSD_LEGACY_FEED",[]).extend(legacy)
                 d["legacy_crypto_paused"]=len(tracker["BTCUSD_LEGACY_FEED"])
-            sym_setups=[x for x in sym_setups if x.get("source_basis")==BYBIT_INSTRUMENT]
+            sym_setups=[x for x in sym_setups if x.get("source_basis")==TD_BTC_BASIS]
         sym_setups, events = update_symbol_setups_chrono(sym_setups, f, daily_dir=daily_dir)
 
         cand = v6.get("setup_candidate")
@@ -320,15 +322,12 @@ def attach_v6_plan(
                 if not 0<=age<=35*60:continue
                 label={"PUMP_WATCH":"🟡 PUMP? · CẢNH BÁO","EXHAUSTION":"⚠️ EXHAUSTION · ĐUỐI LỰC","ARMED_SELL_WATCH":"🟠 ARMED SELL · CHỜ MSS",
                        "PUMP_FAIL":"🔴 PUMP FAIL · PHÁ BIÊN","MSS_FVG_CONFIRMED":"🔴 MSS + FVG · CHỜ RETEST","INVALID":"⚪ TRAP INVALID"}[kind]
-                oi=ev.get("oi") or {}
                 detail=f"RVOL {_px(ev.get('rvol'))}x · VDR {_px(ev.get('vdr'))} · RSI {_px(ev.get('rsi'))}"
                 if ev.get("top") is not None:detail+=f"\nZone {_px(ev.get('bottom'))}–{_px(ev.get('top'))}"
                 if ev.get("fvg_high") is not None:detail+=f"\nFVG {_px(ev.get('fvg_low'))}–{_px(ev.get('fvg_high'))}"
                 if ev.get("pattern"):detail+=" · "+str(ev["pattern"])
-                if oi.get("status")=="OI_OBSERVED":
-                    detail+=f"\nOI Bybit: {_px(oi.get('value'))} BTC · Δ {_px(oi.get('oi_elapsed_minutes'))}m {_px(oi.get('delta_pct'))}% · {str(oi.get('as_of'))[:16]} UTC (context; first-seen unverified)"
-                else: detail+="\nOI Bybit: chưa đủ dữ liệu"
-                events.append(dict(event_id=f"BYBIT:{tf}:{ev['closed_at']}:{kind}",symbol=sym,kind="EARLY_REVERSAL",
+                detail+="\nOI: không có nguồn xác minh · chỉ OHLCV Twelve Data"
+                events.append(dict(event_id=f"TWELVE:{tf}:{ev['closed_at']}:{kind}",symbol=sym,kind="EARLY_REVERSAL",
                     tf=tf,closed_at=ev["closed_at"],text=label+"\n"+detail+"\nWATCH nghiên cứu; không phải lệnh, không chứng minh volume giả."))
 
     d["v6_active"] = _clean_json(active_for_sym)
@@ -521,7 +520,7 @@ def enhance_notify_plan(
             version=str(v6.get("version") or "6.0")
             tf=str(ev.get("tf") or "M15")
             stamp=pd.Timestamp(ev["closed_at"]).tz_convert(VN).strftime("%d/%m/%Y %H:%M") if ev.get("closed_at") else d.get("timestamp_vn","—")
-            shown_sym="BTCUSDT.P" if sym=="BTCUSD" and d.get("source","").startswith("Bybit") else sym
+            shown_sym="BTC/USD" if sym=="BTCUSD" and d.get("source","").startswith("Twelve Data") else sym
             header = (f"🔔 ZEUS v{version} · {shown_sym} | {tf}\n"
                       f"⏰ Nến đóng: {stamp} GMT+7\n"
                       f"Nguồn: {_source(sym,d)}")

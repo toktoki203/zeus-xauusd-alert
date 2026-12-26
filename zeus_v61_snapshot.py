@@ -1,4 +1,4 @@
-"""Dedicated Bybit M30 snapshot from the same M15 trade candles, no synthetic trajectory."""
+"""Dedicated Twelve Data M30 snapshot from the same M15 trade candles, no synthetic trajectory."""
 from pathlib import Path
 from zoneinfo import ZoneInfo
 import math
@@ -16,7 +16,6 @@ def render_crypto_snapshot(f,d,path):
     if g.empty:raise ValueError("No complete M30")
     g.index=g.index.tz_convert(VN)
     er=d.get("early_reversal",{});m=er.get("M30",{});e=m.get("events",[])
-    oi=d.get("open_interest") or {}
     fig,(ax,vol)=plt.subplots(2,1,figsize=(12,6.8),dpi=100,facecolor="#0f172a",
                               gridspec_kw={"height_ratios":[4,1]},sharex=True)
     fig.subplots_adjust(left=.075,right=.77,top=.79,bottom=.12,hspace=.05)
@@ -28,7 +27,7 @@ def render_crypto_snapshot(f,d,path):
         x=md.date2num(t);col="#29b792" if r.close>=r.open else "#e76b79"
         ax.vlines(x,r.low,r.high,color=col,linewidth=.7)
         ax.add_patch(Rectangle((x-width/2,min(r.open,r.close)),width,max(abs(r.close-r.open),1e-7),facecolor=col,edgecolor=col,linewidth=.5))
-        vol.bar(x,r.volume,width=width,color=col,alpha=.8)
+        if math.isfinite(r.volume): vol.bar(x,r.volume,width=width,color=col,alpha=.8)
     ax.set_ylim(float(g.low.min())*.998,float(g.high.max())*1.002)
     ax.set_xlim(g.index[0]-pd.Timedelta(minutes=25),g.index[-1]+pd.Timedelta(minutes=40))
     # Last two historical watches, frozen when created; red only on a later confirmed bar.
@@ -50,19 +49,17 @@ def render_crypto_snapshot(f,d,path):
         if t in g.index:
             ax.annotate(event["kind"].replace("_"," "),(t,float(g.loc[t,"high"])),xytext=(0,8),textcoords="offset points",ha="center",color="#f1a86d",fontsize=7)
     vol.xaxis.set_major_formatter(md.DateFormatter("%d/%m %H:%M",tz=VN))
-    vol.set_ylabel("Volume BTC",color="#94a3b8",fontsize=8)
-    fig.text(.075,.93,"ZEUS QUANT 6.1  •  BTCUSDT PERP  •  M30",color="#f1f5f9",fontsize=18,weight="bold")
-    fig.text(.075,.88,f"BYBIT · trade candles | đóng {g.index[-1]:%d/%m %H:%M} VN · research / {d.get('execution_gate','WAIT')}",color="#94a3b8",fontsize=10)
+    vol.set_ylabel("Reported volume",color="#94a3b8",fontsize=8)
+    fig.text(.075,.93,"ZEUS QUANT 6.1  •  BTC/USD SPOT  •  M30",color="#f1f5f9",fontsize=18,weight="bold")
+    fig.text(.075,.88,f"TWELVE DATA · provider OHLCV | đóng {g.index[-1]:%d/%m %H:%M} VN · research / {d.get('execution_gate','WAIT')}",color="#94a3b8",fontsize=10)
     def v(x):return f"{x:,.2f}" if isinstance(x,(int,float)) and math.isfinite(x) else "—"
     fig.text(.79,.71,"EARLY REVERSAL",color="#e2e8f0",fontsize=10,weight="bold")
     fig.text(.79,.66,"M30: "+str(m.get("status","WAIT")).replace("_"," "),color="#f1b96a",fontsize=8,wrap=True)
     fig.text(.79,.60,"M15: "+str(er.get("M15",{}).get("status","WAIT")).replace("_"," "),color="#94a3b8",fontsize=8,wrap=True)
-    fig.text(.79,.49,"OI BYBIT (BTC)\n"+v(oi.get("value"))+"\nΔ "+v(oi.get("oi_elapsed_minutes"))+"m: "+v(oi.get("delta_pct"))+"%",color="#cbd5e1",fontsize=10,linespacing=1.5)
-    quote=d.get("latest_quote") or {}
-    if quote.get("status")=="OBSERVED":
-        qt=pd.Timestamp(quote["api_time"]).tz_convert(VN)
-        fig.text(.79,.30,f"LAST TRADE {v(quote.get('last_price'))}\nAPI {qt:%H:%M:%S} VN",color="#cbd5e1",fontsize=9,linespacing=1.4)
+    fig.text(.79,.48,"OI: NOT AVAILABLE\nVolume: provider-reported\nNo verified venue or unit",color="#cbd5e1",fontsize=9,linespacing=1.5)
+    if not g.volume.notna().any():
+        vol.text(.5,.5,"No reported volume",transform=vol.transAxes,ha="center",color="#94a3b8")
     fig.text(.79,.17,"No broker fill\nNo calibrated odds\nNo fake-volume proof",color="#94a3b8",fontsize=9,linespacing=1.5)
-    fig.text(.075,.04,"Only completed M30 pairs from Bybit M15 trades · OI context only · no order execution",color="#94a3b8",fontsize=8)
+    fig.text(.075,.04,"Completed M30 pairs from Twelve Data M15 · spot reference, not broker fills · no order execution",color="#94a3b8",fontsize=8)
     path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
     fig.savefig(path,dpi=100,facecolor=fig.get_facecolor());plt.close(fig)

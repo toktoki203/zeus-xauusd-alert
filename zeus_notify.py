@@ -124,6 +124,13 @@ def make_plan(snap,previous,now,bootstrap=False,allow_daily=True):
         if old and (once or now-datetime.fromisoformat(old)<timedelta(hours=1)):return False
         reserve[key]=now.isoformat();output.append({"caption":text,"image":image});return True
     assets=snap.get("assets") or {}
+    btc=assets.get("BTCUSD") or {}
+    if btc.get("source","").startswith("Twelve Data BTC/USD") and btc.get("data_mode")=="NO_FEED":
+        add("TD_BTC:NO_FEED","⚪ ZEUS v6.1 · BTC/USD · WAIT\nTwelve Data không có nến mới xác minh. Không dùng nguồn thay thế, không snapshot giá.",True)
+    elif btc.get("source","").startswith("Twelve Data BTC/USD") and age_ok(btc,now):
+        if "TD_BTC:NO_FEED" in reserve and btc.get("snapshot_image"):
+            if add("TD_BTC:RECOVER:"+str(btc.get("closed_at")),"🟢 ZEUS v6.1 · BTC/USD · Twelve Data khôi phục dữ liệu\nSnapshot M30 · nghiên cứu, không phải lệnh.",True,btc["snapshot_image"]):
+                reserve.pop("TD_BTC:NO_FEED",None)
     # A single neutral startup confirmation on first rollout. No trading call.
     if bootstrap and not session and not active:
         statuses="\n".join(f"{sym}: {fmt((assets.get(sym) or {}).get('action_gate','WAIT'))} | {fmt((assets.get(sym) or {}).get('source','NO_FEED'))}" for sym in SYMS)
@@ -133,14 +140,6 @@ def make_plan(snap,previous,now,bootstrap=False,allow_daily=True):
         # Avoid both startup + regular briefings in the same run.
         if sent:return output,reserve
     gold=assets.get("XAUUSD") or {}
-    from zeus_bybit import SOURCE as BYBIT_SOURCE
-    btc=assets.get("BTCUSD") or {}
-    if btc.get("source")==BYBIT_SOURCE and btc.get("data_mode")=="NO_FEED":
-        add("BYBIT:NO_FEED","⚪ ZEUS v6.1 · BTCUSDT.P · WAIT\nBybit không trả dữ liệu đã xác nhận: "+fmt(btc.get("reason"))+"\nKhông dùng OKX, Twelve Data hoặc giá cũ. Không có snapshot giá.",True)
-    elif btc.get("source")==BYBIT_SOURCE and age_ok(btc,now):
-        if "BYBIT:NO_FEED" in reserve and btc.get("snapshot_image"):
-            if add("BYBIT:RECOVER:"+str(btc.get("closed_at")),"🟢 ZEUS v6.1 · BTCUSDT.P · Bybit đã khôi phục dữ liệu\nSnapshot M30 · nghiên cứu, không phải lệnh.",True,btc["snapshot_image"]):
-                reserve.pop("BYBIT:NO_FEED",None)
     daily_key=f"DAILY_AMD:{v.date()}:XAUUSD"
     daily_pending=allow_daily and daily_amd_ready(gold,now) and daily_key not in reserve
     if daily_pending and not session and not active:

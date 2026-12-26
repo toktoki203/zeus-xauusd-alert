@@ -86,13 +86,12 @@ def quant_lines(s, now):
         return ["⚪ QUANT 6.0 · WAIT / dữ liệu thiếu hoặc cũ", "Chưa xác nhận trạng thái nến hiện tại."], None
     gate = clean(d.get("execution_gate"),"WAIT") if d.get("execution_source_verified") is True else "WAIT"
     plan = d.get("v6_plan") or {}
-    version=clean(plan.get("version"),"6.0")
     candidate = plan.get("setup_candidate") or {}
     ev = candidate.get("mc_ev_eff_r")
     active = d.get("v6_active") or {}
     reason = clean(d.get("reason"), "Chưa đạt cổng kiểm định")
     evtext = f" | MC EV {ev:+.3f}R" if finite(ev) else ""
-    return [f"🔸 QUANT {version} · {gate}",
+    return [f"🔸 QUANT 6.0 · {gate}",
             f"M15 {at(t)} | Giá {px(d['price'])} | {clean(d.get('regime'))}",
             f"R_K {px(d.get('r_k'))} | Z20 {px(d.get('z20_model'))}{evtext}",
             reason,

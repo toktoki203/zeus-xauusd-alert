@@ -5,10 +5,14 @@ import numpy as np
 import pandas as pd
 
 def m30(f):
+    f=f.copy()
+    if "volume" not in f: f["volume"]=np.nan
     groups=f.resample("30min",closed="right",label="right")
-    out=groups.agg(dict(open="first",high="max",low="min",close="last",volume="sum"))
-    ok=(groups.size()==2)&(groups["volume"].count()==2)
-    return out.loc[ok].dropna()
+    out=groups.agg(dict(open="first",high="max",low="min",close="last"))
+    good_vol=f["volume"].where(np.isfinite(f["volume"])&(f["volume"]>0))
+    out["volume"]=good_vol.resample("30min",closed="right",label="right").sum(min_count=2)
+    ok=groups.size()==2
+    return out.loc[ok].dropna(subset=["open","high","low","close"])
 
 def compute_reversal(f, tf="M15", *, ttl=18):
     """Evaluate sequentially. All labels appear at closed-bar time, never at historical peak time."""
@@ -33,6 +37,11 @@ def compute_reversal(f, tf="M15", *, ttl=18):
     def event(i,kind,**kw):
         events.append(dict(tf=tf,kind=kind,closed_at=f.index[i].isoformat(),**kw))
     for i in range(20,len(f)):
+        expected=pd.Timedelta(minutes=15 if tf=="M15" else 30)
+        if f.index[i]-f.index[i-1]!=expected:
+            if watch: event(i,"DATA_GAP",watch_closed_at=watch["closed_at"])
+            watch=post=spike=last_swing=last_bull=None
+            continue
         if not np.isfinite([atr.iloc[i],rsi.iloc[i],rvol.iloc[i],c.iloc[i],h.iloc[i],l.iloc[i]]).all() or atr.iloc[i]<=0:
             if watch:event(i,"DATA_GAP",watch_closed_at=watch["closed_at"])
             watch=post=spike=None

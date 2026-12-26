@@ -5,7 +5,6 @@ from pathlib import Path
 from urllib.parse import urlencode
 from urllib.request import urlopen
 from zoneinfo import ZoneInfo
-from zeus_bybit import SOURCE as BYBIT_SOURCE, INSTRUMENT as BYBIT_INSTRUMENT, BybitFeedError
 import numpy as np
 import pandas as pd
 
@@ -18,8 +17,10 @@ STATE_FILE = OUT / "zeus_radar_state.json"
 GAMMA_FILE = DATA / "gamma_levels.json"
 AUDIT = OUT / "signal_history.jsonl"
 SYMBOLS = ("XAUUSD","BTCUSD","USTEC")
+TD_BTC_SOURCE = "Twelve Data BTC/USD spot (không phải perp)"
+TD_BTC_BASIS = "TWELVE_DATA:BTC/USD"
 SOURCES = {"XAUUSD":"CSV người dùng · OANDA:XAUUSD (chưa đối chiếu độc lập)",
-           "BTCUSD":BYBIT_SOURCE,
+           "BTCUSD":TD_BTC_SOURCE,
            "USTEC":"CSV người dùng · USTEC (chưa đối chiếu độc lập)"}
 _LOCK = threading.Lock()
 _FILE = threading.RLock()
@@ -117,13 +118,9 @@ def load_csv(raw, symbol=None):
     if any(c not in f for c in cols): raise ValueError("CSV cần timestamp,open,high,low,close.")
     # Metadata is declarative, never independent source verification.
     if symbol=="BTCUSD":
-        instrument=set(f["instrument"].astype(str).str.strip().str.upper()) if "instrument" in f else set()
-        venue=set(f["venue"].astype(str).str.strip().str.upper()) if "venue" in f else set()
-        if instrument and instrument not in ({"BTC-USDT-SWAP"},{"BYBIT:BTCUSDT.P"}):raise ValueError("CSV BTC instrument invalid")
-        if venue and venue not in ({"OKX"},{"BYBIT"}):raise ValueError("CSV BTC venue invalid")
-        if instrument and venue and (("BTC-USDT-SWAP" in instrument)!=("OKX" in venue)):raise ValueError("CSV BTC venue mismatch")
-        if "price_basis" in f and not f["price_basis"].astype(str).str.strip().str.upper().eq("TRADES").all():
-            raise ValueError("CSV BTC must use trades")
+        for col, expected in (("instrument","BTC-USDT-SWAP"), ("price_basis","TRADES"), ("venue","OKX")):
+            if col in f and not f[col].astype(str).str.strip().str.upper().eq(expected).all():
+                raise ValueError(f"CSV BTC: {col} phải là {expected}.")
     opens = False
     if "timestamp_kind" in f:
         kinds=set(f["timestamp_kind"].astype(str).str.strip().str.lower())
@@ -393,30 +390,24 @@ def run_cycle(*,uploads=None,live_okx=True,force_briefing=False,offline=False):
         t=now(); assets={}
         for sym in SYMBOLS:
             try:
-                mode="CSV_REPLAY"; oi=None; oi_error=None; ticker=None
+                mode="CSV_REPLAY"
                 if uploads and sym in uploads: f=load_csv(uploads[sym],sym); source="CSV chưa xác minh"
-                elif sym=="BTCUSD" and not offline:
-                    # Crypto live data can only be the requested Bybit trade venue. No CSV/spot/OKX/Yahoo substitute.
-                    from zeus_bybit import get_bybit,get_open_interest,get_ticker
-                    f=get_bybit(t); source=BYBIT_SOURCE; mode="LIVE_API"
-                    try: oi=get_open_interest(t,f.index[-1])
-                    except BybitFeedError as e: oi_error=str(e)
-                    if not (oi_error or "").startswith("HTTP 403"):
-                        try: ticker=get_ticker(now())
-                        except BybitFeedError as e: ticker={"status":"UNAVAILABLE","reason":str(e)}
-                elif (DATA/(sym+"_M15.csv")).exists(): f=load_csv((DATA/(sym+"_M15.csv")).read_bytes(),sym); source="CSV chưa xác minh"
+                elif (offline or sym!="BTCUSD") and (DATA/(sym+"_M15.csv")).exists(): f=load_csv((DATA/(sym+"_M15.csv")).read_bytes(),sym); source="CSV chưa xác minh"
                 elif offline: raise ValueError("Không có CSV offline")
+                elif sym=="BTCUSD":
+                    # Explicit source selection: no alternate venue or proxy, even if live_okx is True.
+                    f=get_twelve(sym,t); source=TD_BTC_SOURCE; mode="ALTERNATE"
                 else:
                     try:
                         f=get_twelve(sym,t); source="Twelve Data "+TD[sym]; mode="ALTERNATE"
                     except Exception:
-                        if sym=="XAUUSD" or os.getenv("ZEUS_ENABLE_PROXY")!="1": raise
+                        if os.getenv("ZEUS_ENABLE_PROXY")!="1": raise
                         f=get_proxy(sym,t); source="Yahoo Finance "+PROXY[sym]+" (proxy)"; mode="PROXY"
                 d=scan_one(sym,f,now()); d.update(source=source,data_mode=mode,execution_source_verified=False)
                 if mode!="LIVE_API":
                     d.update(action_gate="WAIT",reason="Nguồn thay thế / CSV chỉ để nghiên cứu, không xác nhận lệnh trên venue chuẩn.",pre_expansion=False)
                 # Gamma values are valid only for the exact series and price units.
-                if mode!="LIVE_API" or d.get("gamma_instrument")!=BYBIT_INSTRUMENT or d.get("gamma_stale") is not False:
+                if mode!="LIVE_API" or d.get("gamma_instrument")!="BTC-USDT-SWAP" or d.get("gamma_stale") is not False:
                     d.update(gex_regime="N/A · chưa khớp nguồn",gamma_flip=None,call_wall=None,put_wall=None,gamma_wall_guard="UNVERIFIED")
                 from zeus_amd_plan import build_amd_plan
                 from zeus_diagnostics import build_diagnostics
@@ -434,30 +425,21 @@ def run_cycle(*,uploads=None,live_okx=True,force_briefing=False,offline=False):
                 htf_bounds=pd.DataFrame(bounds,columns=["timestamp","htf_low","htf_high"]).set_index("timestamp") if bounds else None
                 d.update(build_diagnostics(f,htf_bounds=htf_bounds))
                 from zeus_options import load_surface
-                instrument=BYBIT_INSTRUMENT if mode=="LIVE_API" else TD[sym] if mode=="ALTERNATE" else PROXY[sym] if mode=="PROXY" else "UNVERIFIED_CSV"
+                instrument="BTC-USDT-SWAP" if mode=="LIVE_API" else TD[sym] if mode=="ALTERNATE" else PROXY[sym] if mode=="PROXY" else "UNVERIFIED_CSV"
                 d["vol_surface"].update(load_surface(DATA/"options_surface.json",sym,instrument,now()))
                 d["provenance"]={"ohlcv_feed":source,"mode":mode,"closed_at":d["closed_at"],"price_basis":"trade candles" if mode=="LIVE_API" else "provider OHLC; not execution venue",
-                    "volume_basis":"Bybit BTC base-asset trade volume" if mode=="LIVE_API" else "provider-reported; volume type unverified",
+                    "volume_basis":"OKX contracts" if mode=="LIVE_API" else "provider-reported; volume type unverified",
                     "options_gamma":d.get("gex_regime"),"options_surface_sabr":d["vol_surface"]["options_surface_status"],"liquidity_heatmap":"STRUCTURAL_OHLC_POOL (not L2 DOM)"}
                 d["gate_checks"]=gate_checks(d)
                 criteria={"source":"Exact execution venue + independent validation","fresh":"Closed bar age <= 20m","rk":">= 1.25","wkb":">=90% independently calibrated","rr":">=3.0 after costs","ev":">=+0.25R","stress":"Positive same-feed OOS stress LCB","guard":"CLEAR","gamma":"Verified instrument + wall clearance","side":"Aligned scattering regime"}
                 values={"source":d["execution_source_verified"],"fresh":d["age_minutes"],"rk":d["r_k"],"wkb":d.get("wkb_reject_pct"),"rr":d.get("rr_net"),"ev":d.get("ev_eff"),"stress":d.get("stress_lcb"),"guard":d.get("v43_guard"),"gamma":d.get("gamma_wall_guard"),"side":d.get("side")}
                 d["rule_matrix"]=[{"rule":k,"status":"PASS" if ok else "BLOCK","value":values[k],"threshold":criteria[k]} for k,ok in d["gate_checks"].items()]
                 d["rule_matrix"].append({"rule":"HTF EQ chop","status":"BLOCK" if d["amd_plan"]["in_eq_chop"] else "UNVERIFIED" if d["amd_plan"]["htf_pos_pct"] is None else "CONTEXT","value":d["amd_plan"]["htf_zone"]})
-                if sym=="BTCUSD" and mode=="LIVE_API" and source==BYBIT_SOURCE:
-                    from zeus_v61_reversal import early_context,m30
-                    from zeus_bybit import oi_context
-                    d["latest_quote"]=ticker or {"status":"UNAVAILABLE","reason":"OI denied; no further requests"}
+                if sym=="BTCUSD" and source==TD_BTC_SOURCE:
+                    from zeus_v61_reversal import early_context
                     d["early_reversal"]=early_context(f)
-                    d["open_interest"]=oi_context(f,oi)
-                    for tf,stage in d["early_reversal"].items():
-                        if not isinstance(stage,dict) or tf not in ("M15","M30"):continue
-                        chart=f if tf=="M15" else m30(f)
-                        for event in stage.get("events",[]):
-                            # Historical OI observation timestamp at/before event; actual publication time unverified.
-                            event["oi"]=oi_context(chart.loc[:pd.Timestamp(event["closed_at"])],oi)
-                    if oi_error:d["open_interest"]["reason"]=oi_error
                     d["snapshot_timeframe"]="M30"
+                    d["open_interest"]={"status":"UNAVAILABLE","reason":"Twelve Data OHLCV; no verified derivatives OI"}
                 from zeus_v6_tactical import attach_v6_plan
                 attach_v6_plan(d, f, sym, t, data_dir=DATA, offline=offline)
                 # Independent private evidence capture; failure cannot change signal decisions.
@@ -474,15 +456,18 @@ def run_cycle(*,uploads=None,live_okx=True,force_briefing=False,offline=False):
                     try:
                         from zeus_amd_forward import render_forward
                         dest=OUT/"snapshots"/(sym+"_amd_latest.png")
-                        try:
-                            forward=render_forward(d,dest,f=f)
-                        except (ValueError,OSError,ImportError,ArithmeticError):
-                            forward=False
-                        if sym=="BTCUSD" and source==BYBIT_SOURCE:
+                        if sym=="BTCUSD" and source==TD_BTC_SOURCE:
+                            if d.get("stale"):
+                                raise ValueError("Stale BTC candle")
                             from zeus_v61_snapshot import render_crypto_snapshot
                             render_crypto_snapshot(f,d,dest)
-                        elif not forward:
-                            render_snapshot(f,d,dest)
+                        else:
+                            try:
+                                forward=render_forward(d,dest,f=f)
+                            except (ValueError,OSError,ImportError,ArithmeticError):
+                                forward=False
+                            if not forward:
+                                render_snapshot(f,d,dest)
                         d["snapshot_image"]="snapshots/"+sym+"_amd_latest.png"
                     except (ValueError,OSError,ImportError):
                         d["snapshot_image"]=None
@@ -496,15 +481,12 @@ def run_cycle(*,uploads=None,live_okx=True,force_briefing=False,offline=False):
                     except Exception as exc:
                         d["additional_card_error"]=type(exc).__name__
                 assets[sym]=d
-            except BybitFeedError as e:
-                assets[sym]=no_feed(sym,"NO_FEED BYBIT · "+str(e))
-                assets[sym].update(source=BYBIT_SOURCE,data_mode="NO_FEED",snapshot_image=None,
-                                   v6_plan={"version":"6.1","status":"WAIT_NO_FEED","verdict":"WAIT"})
             except Exception as e:
                 # Do not persist raw exception strings or request URLs (may contain keys).
                 assets[sym]=no_feed(sym,"NO_FEED / DATA_INVALID · "+type(e).__name__)
-                if sym=="BTCUSD" and not offline and not (uploads and sym in uploads):
-                    assets[sym].update(source=BYBIT_SOURCE,data_mode="NO_FEED",snapshot_image=None,v6_plan={"version":"6.1","status":"WAIT_NO_FEED","verdict":"WAIT"})
+                if sym=="BTCUSD" and not offline:
+                    assets[sym].update(source=TD_BTC_SOURCE,data_mode="NO_FEED",snapshot_image=None,
+                                       v6_plan={"version":"6.1","status":"WAIT_NO_FEED","verdict":"WAIT"})
             _audit(assets[sym])
         snap=dict(schema_version=2,engine_version="4.3-plus-motion-research",updated_at=now().isoformat(),amd_phase=amd_clock()["amd_phase"],assets=assets)
         atomic(STATE_FILE,snap); return snap

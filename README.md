@@ -5,7 +5,7 @@ Private research radar for ZEUS. Existing Telegram bot credentials retained; dai
 Closed M15 feed → OHLC/time validation → complete H1/H4 → RK/volatility/AMD/W2/phase guard → 60k MC + 30k stress → fail-closed decision → atomic JSON + event history → dashboard. Telegram uses persisted at-most-once reservations before send. A scheduled run is not guaranteed exactly on the minute.
 
 ### Data contract
-- Bybit BTCUSDT linear perpetual **trade candles**, M15 close timestamps with a 45s publication margin and contiguous 2,200-bar history. Crypto never falls back to OKX, Twelve Data, Yahoo, or stale CSV; HTTP error => WAIT; XAU/USD Twelve Data is not OANDA, NDX is not execution USTEC. Yahoo GC=F/BTC-USD/^NDX are opt-in proxy only. CSV is replay, never a live execution feed. OANDA exact live connector still absent.
+- OKX public BTC-USDT-SWAP **trade candles**, confirm=1. If unreachable, Twelve Data BTC/USD spot is an explicitly different research feed; XAU/USD Twelve Data is not OANDA, NDX is not execution USTEC. Yahoo GC=F/BTC-USD/^NDX are opt-in proxy only. CSV is replay, never a live execution feed. OANDA exact live connector still absent.
 - Twelve Data open times UTC + 15 min; excludes not-yet-closed and freshly closed (<45s) bars. Volume is not inferred if absent. CSV requires explicit timestamps, metadata if available; no mark-price BTC.
 - Daily range anchored 17:00 New York for non-BTC research, UTC for BTC. AMD timing as prescribed (calendar month winter/summer, not actual exchange trading sessions).
 - Parkinson denominator includes sqrt(max(elapsed hours,6)); realized = std of 60 contiguous-price differences ×2. GK volatility ratio last5/60. Trend_scale=ADX/18, drift from causal EMA distances clipped ±.35σ, W2 exact equal-weight empirical distributions with 24-bar windows; z standardizes W2 increments on preceding 60 increments. Velocity and acceleration EMA5 differences over 3 bars. These are explicit modeling choices where brief does not define them.
@@ -37,8 +37,8 @@ Every successful scan renders a 1200×680 PNG from 48 hours of closed candles, w
 - Provider data may not have volume; leave null, never substitute 1. Source and last closed timestamp recorded independently of scan time. Supplied example's rolling-24h Asia proxy, synthetic volume, self-calibrating WKB and simultaneous timeout=loss have not been copied. No PASS until exact-feed calibration / costs / OOS stress validation.
 
 
-## ZEUS Quant 6.1 (private Telegram research)
-- Bybit public V5 kline + open interest; M30 constructed only from complete M15 candle pairs. Volume is BTC, OI is both-side total BTC. OI sampled at or before candle close; missing/late OI is unavailable, never synthetic aggressor flow. Price up/OI down may reflect closures or covering, not fake volume proof.
-- BTC only in current supported asset inventory. Existing gold and index routes, private Telegram destination, hourly report schedule, and actual execution gates preserved. Legacy BTC trackers from other feeds are retained under BTCUSD_LEGACY_FEED, never replayed on Bybit.
-- PUMP WATCH → EXHAUSTION / ARMED SELL WATCH → PUMP_FAIL → MSS_FVG_CONFIRMED: independent causal research, fixed prior 20 closed volume baseline, later closes only, no order or position sizing. New crypto LONG research candidate veto while trap active; short when a trap is active waits for confirmed structure. No claim of calibrated edge.
-- Private BTC snapshot now M30 candles + actual volume, watch zones and dated confirmation, OI context. No live image if Bybit refuses access.
+### ZEUS v6.1 — BTC/USD Twelve Data (private Telegram)
+- BTC uses Twelve Data BTC/USD M15 closed OHLCV only; no Bybit, OKX or Yahoo fallback. Source is a spot reference, not execution venue. Gold and other asset rules remain unchanged.
+- M15/M30 causal pump watch, exhaustion, armed sell watch, confirmed break and MSS/FVG context. High reported volume is not proof of fake volume. Derivative OI is unavailable; no inference or fabricated OI.
+- Research candidates require valid volume, trap guards, observed drift, net RR >= 2, EV >= +0.10R, positive simulated LCB and cost/risk <=15%. No market orders; existing execution gate remains WAIT, uncalibrated OOS. Prior BTC setups with unknown/other feed are paused rather than replayed against the new source.
+- Missing/stale feed: no price snapshot or new setup. No schedule or Telegram credential changes.
