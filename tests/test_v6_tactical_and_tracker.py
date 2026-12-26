@@ -198,7 +198,7 @@ def test_amd_png_and_telegram_start_of_day_session_enrichment(tmp_path, monkeypa
     cap = items[0]["caption"]
     assert items[0]["require_image"] is True
     assert "AMD NGÀY" in cap and "tạm tính" in cap
-    assert "v6.0" in cap and "SL*" in cap and "TP1" in cap and "TP2" in cap
+    assert "v6.1" in cap and "SL*" in cap and "TP1" in cap and "TP2" in cap
     assert "không phải OANDA" in cap
     assert len(cap) <= 1000
     assert "TRẠNG THÁI MÔ HÌNH: WAIT" not in cap
@@ -217,5 +217,5 @@ def test_amd_png_and_telegram_start_of_day_session_enrichment(tmp_path, monkeypa
     assert len(items_eu) == 1
     cap_eu = items_eu[0]["caption"]
     assert "London" in cap_eu
-    assert "v6.0" in cap_eu and "TP1" in cap_eu and "v6.0 SETUP" in cap_eu
+    assert "v6.1" in cap_eu and "TP1" in cap_eu and "v6.1 SETUP" in cap_eu
     assert len(cap_eu) <= 1000

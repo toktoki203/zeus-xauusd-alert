@@ -133,6 +133,14 @@ def make_plan(snap,previous,now,bootstrap=False,allow_daily=True):
         # Avoid both startup + regular briefings in the same run.
         if sent:return output,reserve
     gold=assets.get("XAUUSD") or {}
+    from zeus_bybit import SOURCE as BYBIT_SOURCE
+    btc=assets.get("BTCUSD") or {}
+    if btc.get("source")==BYBIT_SOURCE and btc.get("data_mode")=="NO_FEED":
+        add("BYBIT:NO_FEED","⚪ ZEUS v6.1 · BTCUSDT.P · WAIT\nBybit không trả dữ liệu đã xác nhận: "+fmt(btc.get("reason"))+"\nKhông dùng OKX, Twelve Data hoặc giá cũ. Không có snapshot giá.",True)
+    elif btc.get("source")==BYBIT_SOURCE and age_ok(btc,now):
+        if "BYBIT:NO_FEED" in reserve and btc.get("snapshot_image"):
+            if add("BYBIT:RECOVER:"+str(btc.get("closed_at")),"🟢 ZEUS v6.1 · BTCUSDT.P · Bybit đã khôi phục dữ liệu\nSnapshot M30 · nghiên cứu, không phải lệnh.",True,btc["snapshot_image"]):
+                reserve.pop("BYBIT:NO_FEED",None)
     daily_key=f"DAILY_AMD:{v.date()}:XAUUSD"
     daily_pending=allow_daily and daily_amd_ready(gold,now) and daily_key not in reserve
     if daily_pending and not session and not active:

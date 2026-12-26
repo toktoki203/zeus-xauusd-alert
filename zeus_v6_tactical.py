@@ -85,7 +85,7 @@ def compute_v6_tactical(f: pd.DataFrame, d: Dict[str, Any], sym: str, t: datetim
     if len(h1) < 20:
         h1 = aggregate(f, 1, 0)
     if len(h1) < 12:
-        return {"version": "6.0", "status": "INSUFFICIENT_H1", "verdict": "WAIT", "regime": "COMPRESSION"}
+        return {"version": "6.1", "status": "INSUFFICIENT_H1", "verdict": "WAIT", "regime": "COMPRESSION"}
 
     qm = evaluate_quantum_state(h1, f, QuantumConfig())
     smc = qm["smc"]
@@ -107,7 +107,7 @@ def compute_v6_tactical(f: pd.DataFrame, d: Dict[str, Any], sym: str, t: datetim
     min_risk = max(1.0, 0.0012 * p0) if sym != "XAUUSD" else max(1.0, 0.45 * atr15)
 
     out: Dict[str, Any] = {
-        "version": "6.0",
+        "version": "6.1",
         "regime": regime,
         "verdict": verdict,
         "block_reason": qm["block_reason"],
@@ -188,7 +188,7 @@ def compute_v6_tactical(f: pd.DataFrame, d: Dict[str, Any], sym: str, t: datetim
     conf_entry = round(p0 + sign * 0.15 * atr15, 2)
 
     # Align directional MC drift for causal barrier fill/EV audit via zeus_execution_math.score_paths
-    drift_dir = sign * max(abs(float(d.get("mu_1h", 0.0))), 0.20 * sigma_1h)
+    drift_dir = float(d.get("mu_1h", 0.0)) if sym == "BTCUSD" else sign * max(abs(float(d.get("mu_1h", 0.0))), 0.20 * sigma_1h)
     paths = _mc_m15_paths(p0, drift_dir, sigma_1h, horizon_bars=16, n_paths=4000)
     bar_stats = score_paths(paths, "LONG" if sign == 1 else "SHORT", entry, sl_star, tp2, roundtrip_cost, ttl_steps=8)
 
@@ -250,6 +250,25 @@ def attach_v6_plan(
     Preserves all frozen v4.3 top-level schema fields intact.
     """
     v6 = compute_v6_tactical(f, d, sym, t)
+    from zeus_bybit import SOURCE as BYBIT_SOURCE, INSTRUMENT as BYBIT_INSTRUMENT
+    exact_crypto=sym=="BTCUSD" and d.get("source")==BYBIT_SOURCE and d.get("data_mode")=="LIVE_API"
+    early=d.get("early_reversal") if exact_crypto else None
+    if exact_crypto:
+        stages=[(early or {}).get(tf,{}) for tf in ("M15","M30")]
+        candidate=v6.get("setup_candidate")
+        if candidate:
+            if not all(x.get("status") for x in stages) or any(x.get("status")=="NO_VOLUME_OR_WARMUP" for x in stages):
+                v6.update(status="FILTERED_WAIT",setup=None,setup_candidate=None,block_reason="BYBIT_VOLUME_UNAVAILABLE")
+            elif candidate["side"]=="BUY" and any(x.get("veto_long") for x in stages):
+                v6.update(status="FILTERED_WAIT",setup=None,setup_candidate=None,block_reason="EARLY_TRAP_VETO_LONG")
+            elif candidate["side"]=="SELL" and any(x.get("veto_long") or x.get("status")=="PUMP_FAIL" for x in stages) and not any(x.get("status")=="MSS_FVG_CONFIRMED" for x in stages):
+                v6.update(status="FILTERED_WAIT",setup=None,setup_candidate=None,block_reason="WAIT_MSS_FVG")
+            elif (candidate.get("mc_ev_eff_r", -1) < 0.10 or (candidate.get("mc_lcb_95_r") or 0) <= 0 or candidate["rr_net"] < 2.0 or candidate["cost_usd"] / max(candidate["risk"], 1e-9) > 0.15):
+                v6.update(status="FILTERED_WAIT",setup=None,setup_candidate=None,block_reason="BTC_RESEARCH_COST_EV_GATE")
+            else:
+                candidate["source_basis"]=BYBIT_INSTRUMENT
+                candidate["id"]+=":BYBIT"
+        v6["early_reversal"]={tf:x.get("status") for tf,x in zip(("M15","M30"),stages)}
     d["v6_plan"] = v6
     events: List[Dict[str, Any]] = []
     active_for_sym: Optional[Dict[str, Any]] = None
@@ -257,9 +276,16 @@ def attach_v6_plan(
     state_file = Path(data_dir) / "active_setups.json"
     daily_dir = Path(data_dir) / "daily"
 
-    if not offline and d.get("data_mode") in ("ALTERNATE", "LIVE_API", "PROXY") and not d.get("stale"):
+    if not offline and d.get("data_mode") in ("ALTERNATE", "LIVE_API", "PROXY") and not d.get("stale") and (sym!="BTCUSD" or exact_crypto):
         tracker = load_tracker_state(state_file)
         sym_setups = list(tracker.get(sym, []))
+        if exact_crypto:
+            # Never replay old OKX/spot/unknown setups on a different Bybit price series.
+            legacy=[x for x in sym_setups if x.get("source_basis")!=BYBIT_INSTRUMENT]
+            if legacy:
+                tracker.setdefault("BTCUSD_LEGACY_FEED",[]).extend(legacy)
+                d["legacy_crypto_paused"]=len(tracker["BTCUSD_LEGACY_FEED"])
+            sym_setups=[x for x in sym_setups if x.get("source_basis")==BYBIT_INSTRUMENT]
         sym_setups, events = update_symbol_setups_chrono(sym_setups, f, daily_dir=daily_dir)
 
         cand = v6.get("setup_candidate")
@@ -283,6 +309,27 @@ def attach_v6_plan(
         tracker[sym] = sym_setups
         save_tracker_state(tracker, state_file)
         active_for_sym = sym_setups[0] if sym_setups else None
+
+    if exact_crypto and not offline and not d.get("stale") and isinstance(early,dict):
+        # Half-hourly transport may see two closed M15 bars; emit only recent transitions once.
+        for tf in ("M15","M30"):
+            for ev in early.get(tf,{}).get("events",[]):
+                kind=ev.get("kind")
+                if kind not in ("PUMP_WATCH","EXHAUSTION","ARMED_SELL_WATCH","PUMP_FAIL","MSS_FVG_CONFIRMED","INVALID"):continue
+                age=(pd.Timestamp(t)-pd.Timestamp(ev["closed_at"])).total_seconds()
+                if not 0<=age<=35*60:continue
+                label={"PUMP_WATCH":"🟡 PUMP? · CẢNH BÁO","EXHAUSTION":"⚠️ EXHAUSTION · ĐUỐI LỰC","ARMED_SELL_WATCH":"🟠 ARMED SELL · CHỜ MSS",
+                       "PUMP_FAIL":"🔴 PUMP FAIL · PHÁ BIÊN","MSS_FVG_CONFIRMED":"🔴 MSS + FVG · CHỜ RETEST","INVALID":"⚪ TRAP INVALID"}[kind]
+                oi=ev.get("oi") or {}
+                detail=f"RVOL {_px(ev.get('rvol'))}x · VDR {_px(ev.get('vdr'))} · RSI {_px(ev.get('rsi'))}"
+                if ev.get("top") is not None:detail+=f"\nZone {_px(ev.get('bottom'))}–{_px(ev.get('top'))}"
+                if ev.get("fvg_high") is not None:detail+=f"\nFVG {_px(ev.get('fvg_low'))}–{_px(ev.get('fvg_high'))}"
+                if ev.get("pattern"):detail+=" · "+str(ev["pattern"])
+                if oi.get("status")=="OI_OBSERVED":
+                    detail+=f"\nOI Bybit: {_px(oi.get('value'))} BTC · Δ {_px(oi.get('delta_pct'))}% · {str(oi.get('as_of'))[:16]} UTC"
+                else: detail+="\nOI Bybit: chưa đủ dữ liệu"
+                events.append(dict(event_id=f"BYBIT:{tf}:{ev['closed_at']}:{kind}",symbol=sym,kind="EARLY_REVERSAL",
+                    tf=tf,closed_at=ev["closed_at"],text=label+"\n"+detail+"\nWATCH nghiên cứu; không phải lệnh, không chứng minh volume giả."))
 
     d["v6_active"] = _clean_json(active_for_sym)
     d["v6_events"] = _clean_json(events)
@@ -347,24 +394,27 @@ def _format_v6_caption_block(sym: str, d: Dict[str, Any]) -> Optional[str]:
     setup = v6.get("setup")
     if status in ("SIGNAL_BUY","SIGNAL_SELL") and isinstance(setup,dict):
         return _setup_block(setup,tracked=False,gate=gate)
+    ver=str(v6.get("version") or "6.0")
+    if status in ("WAIT_NO_FEED","INSUFFICIENT_H1"):
+        return f"⏸️ v{ver} WAIT · không có dữ liệu xác minh"
     if status == "BLOCKED":
-        return f"⛔ v6.0 WAIT · {telegram_plain(v6.get('block_reason','SHOCK'))}\nRange: {_px(v6.get('pool_lo'))}–{_px(v6.get('pool_hi'))}"
+        return f"⛔ v{ver} WAIT · {telegram_plain(v6.get('block_reason','SHOCK'))}\nRange: {_px(v6.get('pool_lo'))}–{_px(v6.get('pool_hi'))}"
     if status in ("WATCH","FILTERED_WAIT"):
-        return (f"⏸️ v6.0 WAIT · {telegram_plain(v6.get('regime','—'))}\n"
+        return (f"⏸️ v{ver} WAIT · {telegram_plain(v6.get('block_reason') or v6.get('regime','—'))}\n"
                 f"Quan sát đóng M15: trên {_px(v6.get('watch_buy_above'))} / dưới {_px(v6.get('watch_sell_below'))}")
     return None
 
 
-def _fit_telegram_caption(base_text: str, extra_block: str, *, active_signal: bool=False, max_len: int=1000) -> str:
+def _fit_telegram_caption(base_text: str, extra_block: str, *, active_signal: bool=False, max_len: int=1000, version: str="6.0", snapshot_tf: str="M15") -> str:
     """Prioritize the single ticket; preserve session header and important observation levels."""
     lines=telegram_plain(base_text).splitlines()
-    title=lines[0] if lines else "ZEUS v6.0"
+    title=lines[0] if lines else f"ZEUS v{version}"
     # Keep the actual execution gate, never replace WAIT with a tactical candidate.
     context=[x for x in lines[1:] if x.startswith(("Nguồn:","Giá:","Giá ","PDH / PDL","Daily Open","Hộp Á","Bias ")) or "Nguồn " in x][:5]
-    title=title.replace("v4.3+","v6.0 / v4.3+")
-    head=f"{title}\nKhung setup & snapshot: M15 · bối cảnh H1"
+    title=title.replace("v4.3+",f"v{version} / v4.3+")
+    head=f"{title}\nKhung setup: M15 · snapshot {snapshot_tf} · bối cảnh H1" if snapshot_tf!="M15" else f"{title}\nKhung setup & snapshot: M15 · bối cảnh H1"
     if active_signal:
-        head+="\nv6.0 SETUP = nghiên cứu, không phải PASS thực thi"
+        head+=f"\nv{version} SETUP = nghiên cứu, không phải PASS thực thi"
     core=f"{head}\n\n{extra_block}"
     for line in context:
         if len(core)+len(line)+1<=max_len:
@@ -435,7 +485,7 @@ def enhance_notify_plan(
         block = _format_v6_caption_block(matched_sym, d)
         if block:
             is_sig = isinstance(d.get("v6_plan"), dict) and d["v6_plan"].get("status") in ("SIGNAL_BUY", "SIGNAL_SELL")
-            item["caption"] = _fit_telegram_caption(cap, block, active_signal=bool(is_sig or d.get("v6_active")), max_len=1000)
+            item["caption"] = _fit_telegram_caption(cap, block, active_signal=bool(is_sig or d.get("v6_active")), max_len=1000, version=str((d.get("v6_plan") or {}).get("version") or "6.0"), snapshot_tf=str(d.get("snapshot_timeframe") or "M15"))
             if is_sig:
                 shown=d.get("v6_active") or (d.get("v6_plan") or {}).get("setup")
                 if isinstance(shown,dict) and shown.get("id"):
@@ -468,8 +518,12 @@ def enhance_notify_plan(
                 continue
 
             v6 = d.get("v6_plan") or {}
-            header = (f"🔔 ZEUS v6.0 · {sym} | M15\n"
-                      f"⏰ Nến đóng: {d.get('timestamp_vn','—')} GMT+7\n"
+            version=str(v6.get("version") or "6.0")
+            tf=str(ev.get("tf") or "M15")
+            stamp=pd.Timestamp(ev["closed_at"]).tz_convert(VN).strftime("%d/%m/%Y %H:%M") if ev.get("closed_at") else d.get("timestamp_vn","—")
+            shown_sym="BTCUSDT.P" if sym=="BTCUSD" and d.get("source","").startswith("Bybit") else sym
+            header = (f"🔔 ZEUS v{version} · {shown_sym} | {tf}\n"
+                      f"⏰ Nến đóng: {stamp} GMT+7\n"
                       f"Nguồn: {_source(sym,d)}")
             if kind == "NEW_SETUP":
                 # Match event id to the precise shown setup, not a subsequent candidate.
@@ -478,11 +532,13 @@ def enhance_notify_plan(
                             f"{x.get('id')}:NEW_SETUP"==ev.get("event_id")),None)
                 body=_setup_block(exact,tracked=exact is d.get("v6_active"),gate=str(d.get("action_gate","WAIT"))) if exact else (
                     _event_text(ev)+"\nỨng viên mô phỏng · không xác nhận khớp broker.")
+            elif kind=="EARLY_REVERSAL":
+                body=_event_text(ev)+"\nSnapshot M30 · gate thực thi WAIT."
             else:
                 body=_event_text(ev)+"\nMô phỏng theo nguồn giá; không phải lệnh broker."
             caption_txt=f"{header}\n\n{body}"[:1000]
 
-            use_img = img if (kind in ("NEW_SETUP", "FILLED", "SWING_HOLD", "STRONG_BOUNCE_EXIT") and img) else None
+            use_img = img if (kind in ("NEW_SETUP", "FILLED", "SWING_HOLD", "STRONG_BOUNCE_EXIT", "EARLY_REVERSAL") and img) else None
             new_reserve[rkey] = now_iso
             new_output.append(
                 {

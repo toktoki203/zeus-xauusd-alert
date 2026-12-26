@@ -60,6 +60,22 @@ jobs:
       - run: python -m py_compile zeus_*.py
       - run: python zeus_quant_engine.py --self-test
       - run: python -m pytest -q tests
+      - name: Bybit source probe on migration PR (no Telegram)
+        if: github.event_name == 'pull_request' && github.head_ref == 'zeus-v61-bybit-20261226'
+        run: |
+          python - <<'PYCODE'
+          from datetime import datetime, timezone
+          from zeus_bybit import get_bybit, get_open_interest, BybitFeedError
+          t=datetime.now(timezone.utc)
+          try:
+              f=get_bybit(t)
+              print("BYBIT_PROBE_OK", len(f), f.index[-1].isoformat())
+              try:
+                  oi=get_open_interest(t,f.index[-1]); print("BYBIT_OI_OK",len(oi))
+              except BybitFeedError as e: print("BYBIT_OI_UNAVAILABLE",str(e))
+          except BybitFeedError as e:
+              print("BYBIT_PROBE_WAIT",str(e))
+          PYCODE
   route_check:
     if: github.event_name == 'workflow_dispatch' && inputs.route_check == true && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
@@ -154,7 +170,7 @@ jobs:
           s=json.loads(Path("docs/zeus_radar_state.json").read_text())
           print("### ZEUS research radar — no orders")
           print("Scan:", s.get("updated_at"))
-          print("| Asset | Source | Mode | Gate | v6.0 | Closed | Snapshot |")
+          print("| Asset | Source | Mode | Gate | v6.1 | Closed | Snapshot |")
           print("|---|---|---|---|---|---|---|")
           for k,d in s.get("assets",{}).items():
               v6=(d.get("v6_plan") or {}).get("status","—")
