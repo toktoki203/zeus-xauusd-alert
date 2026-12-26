@@ -124,6 +124,13 @@ def make_plan(snap,previous,now,bootstrap=False,allow_daily=True):
         if old and (once or now-datetime.fromisoformat(old)<timedelta(hours=1)):return False
         reserve[key]=now.isoformat();output.append({"caption":text,"image":image});return True
     assets=snap.get("assets") or {}
+    btc=assets.get("BTCUSD") or {}
+    if btc.get("source","").startswith("Twelve Data BTC/USD") and btc.get("data_mode")=="NO_FEED":
+        add("TD_BTC:NO_FEED","⚪ ZEUS v6.1 · BTC/USD · WAIT\nTwelve Data không có nến mới xác minh. Không dùng nguồn thay thế, không snapshot giá.",True)
+    elif btc.get("source","").startswith("Twelve Data BTC/USD") and age_ok(btc,now):
+        if "TD_BTC:NO_FEED" in reserve and btc.get("snapshot_image"):
+            if add("TD_BTC:RECOVER:"+str(btc.get("closed_at")),"🟢 ZEUS v6.1 · BTC/USD · Twelve Data khôi phục dữ liệu\nSnapshot M30 · nghiên cứu, không phải lệnh.",True,btc["snapshot_image"]):
+                reserve.pop("TD_BTC:NO_FEED",None)
     # A single neutral startup confirmation on first rollout. No trading call.
     if bootstrap and not session and not active:
         statuses="\n".join(f"{sym}: {fmt((assets.get(sym) or {}).get('action_gate','WAIT'))} | {fmt((assets.get(sym) or {}).get('source','NO_FEED'))}" for sym in SYMS)

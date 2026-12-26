@@ -36,3 +36,9 @@ Every successful scan renders a 1200×680 PNG from 48 hours of closed candles, w
 - `python zeus_quant_engine.py --plan XAUUSD` displays last saved snapshot without fetching or notifying. 24 morphology points, rule matrix and nested fields added while retaining existing top-level compatibility. The dashboard now displays actual derived data and rotatable projection. Existing bot and shadow schedule remain unchanged; no Telegram or orders from shadow engine.
 - Provider data may not have volume; leave null, never substitute 1. Source and last closed timestamp recorded independently of scan time. Supplied example's rolling-24h Asia proxy, synthetic volume, self-calibrating WKB and simultaneous timeout=loss have not been copied. No PASS until exact-feed calibration / costs / OOS stress validation.
 
+
+### ZEUS v6.1 — BTC/USD Twelve Data (private Telegram)
+- BTC uses Twelve Data BTC/USD M15 closed OHLCV only; no Bybit, OKX or Yahoo fallback. Source is a spot reference, not execution venue. Gold and other asset rules remain unchanged.
+- M15/M30 causal pump watch, exhaustion, armed sell watch, confirmed break and MSS/FVG context. High reported volume is not proof of fake volume. Derivative OI is unavailable; no inference or fabricated OI.
+- Research candidates require valid volume, trap guards, observed drift, net RR >= 2, EV >= +0.10R, positive simulated LCB and cost/risk <=15%. No market orders; existing execution gate remains WAIT, uncalibrated OOS. Prior BTC setups with unknown/other feed are paused rather than replayed against the new source.
+- Missing/stale feed: no price snapshot or new setup. No schedule or Telegram credential changes.
