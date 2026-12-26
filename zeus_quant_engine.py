@@ -393,14 +393,17 @@ def run_cycle(*,uploads=None,live_okx=True,force_briefing=False,offline=False):
         t=now(); assets={}
         for sym in SYMBOLS:
             try:
-                mode="CSV_REPLAY"; oi=None; oi_error=None
+                mode="CSV_REPLAY"; oi=None; oi_error=None; ticker=None
                 if uploads and sym in uploads: f=load_csv(uploads[sym],sym); source="CSV chưa xác minh"
                 elif sym=="BTCUSD" and not offline:
                     # Crypto live data can only be the requested Bybit trade venue. No CSV/spot/OKX/Yahoo substitute.
-                    from zeus_bybit import get_bybit,get_open_interest
+                    from zeus_bybit import get_bybit,get_open_interest,get_ticker
                     f=get_bybit(t); source=BYBIT_SOURCE; mode="LIVE_API"
                     try: oi=get_open_interest(t,f.index[-1])
                     except BybitFeedError as e: oi_error=str(e)
+                    if not (oi_error or "").startswith("HTTP 403"):
+                        try: ticker=get_ticker(now())
+                        except BybitFeedError as e: ticker={"status":"UNAVAILABLE","reason":str(e)}
                 elif (DATA/(sym+"_M15.csv")).exists(): f=load_csv((DATA/(sym+"_M15.csv")).read_bytes(),sym); source="CSV chưa xác minh"
                 elif offline: raise ValueError("Không có CSV offline")
                 else:
@@ -444,6 +447,7 @@ def run_cycle(*,uploads=None,live_okx=True,force_briefing=False,offline=False):
                 if sym=="BTCUSD" and mode=="LIVE_API" and source==BYBIT_SOURCE:
                     from zeus_v61_reversal import early_context,m30
                     from zeus_bybit import oi_context
+                    d["latest_quote"]=ticker or {"status":"UNAVAILABLE","reason":"OI denied; no further requests"}
                     d["early_reversal"]=early_context(f)
                     d["open_interest"]=oi_context(f,oi)
                     for tf,stage in d["early_reversal"].items():

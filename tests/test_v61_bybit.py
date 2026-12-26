@@ -75,3 +75,27 @@ def test_snapshot_synthetic(tmp_path):
     f=climax();p=tmp_path/"btc.png"
     render_crypto_snapshot(f,{"early_reversal":early_context(f),"execution_gate":"WAIT","open_interest":{"status":"OI_UNAVAILABLE_OR_STALE"}},p)
     assert unpack(">II",p.read_bytes()[16:24])==(1200,680)
+
+def test_public_ticker_response_and_stale():
+    from zeus_bybit import get_ticker
+    t=pd.Timestamp("2026-12-26T05:36:00Z")
+    row={"category":"linear","list":[{"symbol":"BTCUSDT","lastPrice":"50123.45"}]}
+    with patch("zeus_bybit._get",return_value=(row,int(t.timestamp()*1000))) as req:
+        q=get_ticker(t)
+        assert q["last_price"]==50123.45 and q["api_time"]==t.isoformat()
+        req.assert_called_once_with("tickers",{"category":"linear","symbol":"BTCUSDT"})
+    with patch("zeus_bybit._get",return_value=(row,int(t.timestamp()*1000)-121000)):
+        with pytest.raises(BybitFeedError,match="TICKER_CLOCK_MISMATCH"):get_ticker(t)
+    with patch("zeus_bybit._get",return_value=({"category":"linear","list":[{"symbol":"ETHUSDT","lastPrice":"123"}]},int(t.timestamp()*1000))):
+        with pytest.raises(BybitFeedError,match="TICKER_INSTRUMENT_MISMATCH"):get_ticker(t)
+
+def test_get_ticker_response_schema_no_top_level_symbol():
+    from zeus_bybit import get_ticker
+    from unittest.mock import MagicMock
+    import io,json
+    t=pd.Timestamp("2026-12-26T05:36:00Z")
+    response=MagicMock()
+    response.__enter__.return_value=io.StringIO(json.dumps({"retCode":0,"time":int(t.timestamp()*1000),"result":{"category":"linear","list":[{"symbol":"BTCUSDT","lastPrice":"50123.45"}]}}))
+    with patch("zeus_bybit.urlopen",return_value=response) as request:
+        assert get_ticker(t)["last_price"]==50123.45
+        assert request.call_args.args[0].full_url.startswith("https://api.bybit.com/v5/market/tickers?")

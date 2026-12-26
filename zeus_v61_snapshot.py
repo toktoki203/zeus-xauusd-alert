@@ -58,7 +58,11 @@ def render_crypto_snapshot(f,d,path):
     fig.text(.79,.66,"M30: "+str(m.get("status","WAIT")).replace("_"," "),color="#f1b96a",fontsize=8,wrap=True)
     fig.text(.79,.60,"M15: "+str(er.get("M15",{}).get("status","WAIT")).replace("_"," "),color="#94a3b8",fontsize=8,wrap=True)
     fig.text(.79,.49,"OI BYBIT (BTC)\n"+v(oi.get("value"))+"\nΔ M15 "+v(oi.get("delta_pct"))+"%",color="#cbd5e1",fontsize=10,linespacing=1.5)
-    fig.text(.79,.29,"No broker fill\nNo calibrated odds\nNo fake-volume proof",color="#94a3b8",fontsize=9,linespacing=1.5)
+    quote=d.get("latest_quote") or {}
+    if quote.get("status")=="OBSERVED":
+        qt=pd.Timestamp(quote["api_time"]).tz_convert(VN)
+        fig.text(.79,.30,f"LAST TRADE {v(quote.get('last_price'))}\nAPI {qt:%H:%M:%S} VN",color="#cbd5e1",fontsize=9,linespacing=1.4)
+    fig.text(.79,.17,"No broker fill\nNo calibrated odds\nNo fake-volume proof",color="#94a3b8",fontsize=9,linespacing=1.5)
     fig.text(.075,.04,"Only completed M30 pairs from Bybit M15 trades · OI context only · no order execution",color="#94a3b8",fontsize=8)
     path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
     fig.savefig(path,dpi=100,facecolor=fig.get_facecolor());plt.close(fig)

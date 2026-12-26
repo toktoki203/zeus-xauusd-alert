@@ -60,37 +60,7 @@ jobs:
       - run: python -m py_compile zeus_*.py
       - run: python zeus_quant_engine.py --self-test
       - run: python -m pytest -q tests
-      - name: Bybit network diagnostic (PR only, no Telegram)
-        if: github.event_name == 'pull_request' && github.head_ref == 'zeus-v61-bybit-20261226'
-        run: |
-          python - <<'PYCODE'
-          import json, urllib.request, urllib.error
-          try:
-              with urllib.request.urlopen("https://ipinfo.io/json",timeout=10) as r:
-                  geo=json.load(r)
-              print("RUNNER_REGION",geo.get("country"),"ASN_ORG",geo.get("org"),flush=True)
-          except Exception as e:
-              print("RUNNER_REGION_UNAVAILABLE",type(e).__name__,flush=True)
-          for host in ("api.bybit.com","api.bytick.com"):
-              url=f"https://{host}/v5/market/tickers?category=linear&symbol=BTCUSDT"
-              try:
-                  with urllib.request.urlopen(url,timeout=10) as r:
-                      status=r.status; headers=r.headers; raw=r.read(4096)
-              except urllib.error.HTTPError as e:
-                  status=e.code; headers=e.headers; raw=e.read(4096)
-              except Exception as e:
-                  print("BYBIT_DIAG",host,type(e).__name__); continue
-              print("BYBIT_DIAG",host,"HTTP",status,"content-type",headers.get("content-type"),"server",headers.get("server"),"x-cache",headers.get("x-cache"))
-              try:
-                  body=json.loads(raw)
-                  result=body.get("result",{})
-                  rows=result.get("list",[]) if isinstance(result,dict) else []
-                  print("BYBIT_DIAG_JSON",host,"retCode",body.get("retCode"),"retMsg",body.get("retMsg"),"symbol",rows[0].get("symbol") if rows else None,"lastPrice",rows[0].get("lastPrice") if rows else None)
-              except Exception:
-                  lower=raw.decode("utf-8","replace").lower()
-                  flags=[x for x in ("country","region","restricted","403","cloudfront","access too frequent","blocked") if x in lower]
-                  print("BYBIT_DIAG_ERROR",host,"markers",flags)
-          PYCODE
+
   route_check:
     if: github.event_name == 'workflow_dispatch' && inputs.route_check == true && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest

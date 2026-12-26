@@ -28,12 +28,28 @@ def _get(endpoint, params):
     if not isinstance(doc,dict) or doc.get("retCode") != 0:
         raise BybitFeedError("API_REJECTED")
     result=doc.get("result")
-    if not isinstance(result,dict) or result.get("symbol")!="BTCUSDT" or result.get("category")!="linear":
+    if not isinstance(result,dict) or result.get("category")!="linear" or (endpoint!="tickers" and result.get("symbol")!="BTCUSDT"):
         raise BybitFeedError("INSTRUMENT_MISMATCH")
     try: server=int(doc["time"])
     except (KeyError,TypeError,ValueError): raise BybitFeedError("NO_SERVER_TIME") from None
     if not isinstance(result.get("list"),list):raise BybitFeedError("NO_ROWS")
     return result, server
+
+def get_ticker(t):
+    """Latest trade price for display only; timestamp is API response time, not a fill."""
+    clock=pd.Timestamp(t)
+    if clock.tzinfo is None:raise BybitFeedError("TIMEZONE_REQUIRED")
+    result,server=_get("tickers",dict(category="linear",symbol="BTCUSDT"))
+    if abs(server-int(clock.timestamp()*1000))>120_000:
+        raise BybitFeedError("TICKER_CLOCK_MISMATCH")
+    rows=result["list"]
+    if len(rows)!=1 or not isinstance(rows[0],dict) or rows[0].get("symbol")!="BTCUSDT":
+        raise BybitFeedError("TICKER_INSTRUMENT_MISMATCH")
+    try: price=float(rows[0]["lastPrice"])
+    except (KeyError,TypeError,ValueError):raise BybitFeedError("INVALID_TICKER") from None
+    if not math.isfinite(price) or price<=0:raise BybitFeedError("INVALID_TICKER")
+    return {"status":"OBSERVED","source":"Bybit BTCUSDT linear perpetual","last_price":price,
+            "api_time":pd.to_datetime(server,unit="ms",utc=True).isoformat(),"basis":"Last trade quote at API response; display only"}
 
 def closed_cutoff(t):
     t=pd.Timestamp(t)
