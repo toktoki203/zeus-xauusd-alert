@@ -171,7 +171,7 @@ def btc_photo(s, now, docs=pathlib.Path("docs")):
     path = docs / "snapshots/BTCUSD_amd_latest.png"
     try:
         with path.open("rb") as handle:
-            if handle.read(8) != b"\\x89PNG\\r\\n\\x1a\\n":
+            if handle.read(8) != b"\x89PNG\r\n\x1a\n":
                 return None
         return path
     except OSError:
