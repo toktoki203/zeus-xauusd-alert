@@ -97,12 +97,58 @@ def quant_lines(s, now):
             reason,
             f"Theo dõi mô phỏng: {clean(active.get('state'),'Không')} (không phải khớp broker)"], t
 
+def btc_lines(s, now):
+    """Read the existing v6.1 scan only: never fetch, register or execute a setup."""
+    d = (s.get("assets") or {}).get("BTCUSD") or {}
+    t = stamp(d.get("closed_at"))
+    plan = d.get("v6_plan") or {}
+    title = "🔶 QUANT 6.1 · BTC/USD"
+    if (d.get("source") != "Twelve Data BTC/USD spot (không phải perp)"
+        or d.get("data_mode") != "ALTERNATE" or plan.get("version") != "6.1"
+        or d.get("stale") is not False or not fresh(t, now, 45)
+        or not fresh(stamp(s.get("updated_at")), now, 45)
+        or not finite(d.get("price"))):
+        return [title + " · WAIT",
+                "Twelve Data spot: không có nến mới hợp lệ. Không dùng nguồn thay thế."]
+    early = plan.get("early_reversal") or {}
+    m15, m30 = early.get("M15"), early.get("M30")
+    no_volume = not m15 or not m30 or "NO_VOLUME_OR_WARMUP" in (m15, m30)
+    status = clean(plan.get("status"), "WAIT")
+    labels = {"PUMP_WATCH":"PUMP WATCH", "EXHAUSTION":"ĐUỐI LỰC",
+              "ARMED_SELL_WATCH":"CHỜ XÁC NHẬN SELL", "PUMP_FAIL":"PUMP FAIL",
+              "MSS_FVG_CONFIRMED":"MSS/FVG · CHỜ RETEST", "WAIT":"WAIT",
+              "NO_VOLUME_OR_WARMUP":"THIẾU VOLUME"}
+    research = ("WAIT" if no_volume else
+                "BUY (mô phỏng)" if status == "SIGNAL_BUY" else
+                "SELL (mô phỏng)" if status == "SIGNAL_SELL" else
+                "WATCH" if any(x in labels and x not in ("WAIT","NO_VOLUME_OR_WARMUP") for x in (m15,m30)) else "WAIT")
+    lines = [f"{title} · {research}",
+             f"M15 {at(t)} | Giá {px(d['price'])} | Twelve Data spot",
+             f"M15 {labels.get(m15, 'N/A')} · M30 {labels.get(m30, 'N/A')}"]
+    reasons = {"TWELVE_VOLUME_UNAVAILABLE":"Thiếu volume đủ điều kiện",
+               "EARLY_TRAP_VETO_LONG":"Cảnh báo bẫy tăng: chặn Long",
+               "WAIT_MSS_FVG":"Chờ MSS/FVG xác nhận",
+               "BTC_RESEARCH_COST_EV_GATE":"Chưa đạt kiểm định R:R / chi phí / EV"}
+    if no_volume:
+        lines.append("Thiếu volume xác nhận; không kết luận fake pump.")
+    elif research in ("WAIT", "WATCH"):
+        lines.append(reasons.get(plan.get("block_reason"), "Chưa đủ điều kiện setup mới." ))
+    active = d.get("v6_active") or {}
+    # Only show actual current-feed tracker entries; never promote a candidate to broker fill.
+    if active.get("source_basis") == "TWELVE_DATA:BTC/USD" and active.get("state") in ("PENDING","ACTIVE","SWING_HOLD"):
+        fields = [active.get(k) for k in ("entry","sl","tp1","tp2")]
+        if all(finite(x) for x in fields) and active.get("side") in ("BUY","SELL"):
+            lines.append(f"Theo dõi mô phỏng: {active['side']} · {active['state']}")
+            lines.append(f"Entry {px(fields[0])} | SL {px(fields[1])} | TP1 {px(fields[2])} | TP2 {px(fields[3])}")
+    lines.append("Thực thi WAIT · OI chưa xác minh; không phải lệnh broker.")
+    return lines
+
 def build_report(i,s,now):
     il,it = ict_lines(i,now)
     ql,qt = quant_lines(s,now)
     times = "Hai engine cùng nến M15." if it and qt and it==qt else "Hai engine có thể khác thời điểm nến; không đồng nhất giá."
     return "\n".join([f"📊 ZEUS | BÁO CÁO GIỜ {now.astimezone(VN):%d/%m %H:%M} GMT+7",
-                     "XAU/USD · Twelve Data (không phải OANDA)", "", *il, "", *ql, "", times,
+                     "XAU/USD · Twelve Data (không phải OANDA)", "", *il, "", *ql, "", times, "", *btc_lines(s,now), "",
                      "Chỉ báo cáo trạng thái. Setup mới & quản trị lệnh báo riêng; không tự giao dịch."])
 
 def telegram_call(token, method, body):
@@ -146,6 +192,7 @@ def main():
         if str(response.get("chat",{}).get("id"))!=chat or response.get("from",{}).get("id")!=bot.get("id"):
             raise ValueError("reply identity mismatch")
         print("ZEUS_HOURLY_ACK message_id="+str(response["message_id"]))
+        print("ZEUS_V61_HOURLY_SECTION_ACK BTC/USD")
     except Exception:
         raise SystemExit("Hourly delivery unconfirmed; do not blindly resend")
 
