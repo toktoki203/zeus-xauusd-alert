@@ -1,4 +1,4 @@
-"""Read-only hourly status for two existing engines; never changes trading state."""
+"""Read-only hourly status and BTC plan image; never changes trading state."""
 import datetime as dt
 import hashlib
 import hmac
@@ -157,6 +157,70 @@ def telegram_call(token, method, body):
         raise ValueError("Telegram API rejected")
     return response["result"]
 
+def btc_photo(s, now, docs=pathlib.Path("docs")):
+    """Only use this run's successfully rendered M30 Twelve Data snapshot."""
+    d = (s.get("assets") or {}).get("BTCUSD") or {}
+    if (d.get("source") != "Twelve Data BTC/USD spot (không phải perp)"
+        or d.get("data_mode") != "ALTERNATE" or d.get("stale") is not False
+        or not fresh(stamp(d.get("closed_at")), now, 45)
+        or not fresh(stamp(s.get("updated_at")), now, 45)
+        or (d.get("v6_plan") or {}).get("version") != "6.1"
+        or d.get("snapshot_timeframe") != "M30"
+        or d.get("snapshot_image") != "snapshots/BTCUSD_amd_latest.png"):
+        return None
+    path = docs / "snapshots/BTCUSD_amd_latest.png"
+    try:
+        with path.open("rb") as handle:
+            if handle.read(8) != b"\x89PNG\r\n\x1a\n":
+                return None
+        return path
+    except OSError:
+        return None
+
+def telegram_photo(token, chat, image, caption, reply_id=None):
+    import requests
+    payload = {"chat_id":chat,"caption":caption}
+    if reply_id is not None:
+        payload["reply_parameters"] = json.dumps({"message_id":reply_id})
+    with image.open("rb") as photo:
+        resp = requests.post("https://api.telegram.org/bot"+token+"/sendPhoto",
+                             data=payload, files={"photo":photo}, timeout=25)
+        result = resp.json()
+    if resp.status_code != 200 or result.get("ok") is not True:
+        raise ValueError("Telegram photo rejected")
+    return result["result"]
+
+def checked_id(response, chat, bot):
+    if (str(response.get("chat",{}).get("id")) != chat
+        or response.get("from",{}).get("id") != bot.get("id")
+        or not isinstance(response.get("message_id"),int)):
+        raise ValueError("reply identity mismatch")
+    return response["message_id"]
+
+def deliver_hourly(token, chat, bot, report, image):
+    """One captioned photo when it fits; otherwise keep report intact with a linked photo.
+    A failed/uncertain send is never retried inside the same reserved hour.
+    """
+    if image is not None and len(report.encode("utf-16-le")) // 2 <= 1024:
+        response = telegram_photo(token,chat,image,report)
+        message_id = checked_id(response,chat,bot)
+        print("ZEUS_HOURLY_ACK message_id="+str(message_id))
+        print("ZEUS_V61_HOURLY_SECTION_ACK BTC/USD")
+        print("ZEUS_V61_HOURLY_PHOTO_ACK message_id="+str(message_id))
+        return
+    response = telegram_call(token,"sendMessage",{"chat_id":chat,"text":report})
+    message_id = checked_id(response,chat,bot)
+    print("ZEUS_HOURLY_ACK message_id="+str(message_id))
+    print("ZEUS_V61_HOURLY_SECTION_ACK BTC/USD")
+    if image is not None:
+        response = telegram_photo(token,chat,image,
+                                  "📈 QUANT 6.1 · BTC/USD M30 · Plan điều kiện | Twelve Data spot · nghiên cứu",
+                                  reply_id=message_id)
+        photo_id = checked_id(response,chat,bot)
+        print("ZEUS_V61_HOURLY_PHOTO_ACK message_id="+str(photo_id))
+    else:
+        print("ZEUS_V61_HOURLY_PHOTO_SKIPPED no fresh verified snapshot")
+
 def main():
     now=dt.datetime.now(UTC)
     token=os.environ.get("TELEGRAM_BOT_TOKEN","")
@@ -188,11 +252,7 @@ def main():
     now=dt.datetime.now(UTC)
     report=build_report(i,s,now)
     try:
-        response=telegram_call(token,"sendMessage",{"chat_id":chat,"text":report})
-        if str(response.get("chat",{}).get("id"))!=chat or response.get("from",{}).get("id")!=bot.get("id"):
-            raise ValueError("reply identity mismatch")
-        print("ZEUS_HOURLY_ACK message_id="+str(response["message_id"]))
-        print("ZEUS_V61_HOURLY_SECTION_ACK BTC/USD")
+        deliver_hourly(token,chat,bot,report,btc_photo(s,now))
     except Exception:
         raise SystemExit("Hourly delivery unconfirmed; do not blindly resend")
 
