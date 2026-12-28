@@ -15,17 +15,18 @@ Q={"updated_at":NOW.isoformat(),"assets":{"XAUUSD":{"source":"Twelve Data XAU/US
 
 def test_combined_wait_with_alternate_feed():
     r=build_report(ICT,Q,NOW)
-    assert "ICT MASTER · WAIT" in r and "QUANT 6.0 · WAIT" in r
-    assert "Thiếu volume" in r and "+0.089R" in r and "cùng nến" in r
-    assert "3631.09" not in r and "Entry" not in r
+    assert "ICT MASTER · XAU/USD" in r and "QUANT 6.0 · XAU/USD" in r
+    assert r.count("Xu hướng:") == 3
+    assert "Thiếu volume" in r and "+0.089R" not in r and "cùng nến" in r
+    assert "3631.09" not in r and r.count("Entry: —")==3
 
 def test_market_no_feed_and_old_candles():
-    assert build_report({}, {}, NOW).count("dữ liệu thiếu hoặc cũ")==2
-    assert build_report(ICT,Q,NOW+dt.timedelta(hours=2)).count("dữ liệu thiếu hoặc cũ")==2
+    assert build_report({}, {}, NOW).count("Dữ liệu thiếu hoặc cũ")==2
+    assert build_report(ICT,Q,NOW+dt.timedelta(hours=2)).count("Dữ liệu thiếu hoặc cũ")==2
 
 def test_missing_ict_slot_and_future_candle():
-    assert "ICT MASTER · WAIT / dữ liệu thiếu hoặc cũ" in build_report({**ICT,"scan_slot_ms":0},Q,NOW)
-    assert "ICT MASTER · WAIT / dữ liệu thiếu hoặc cũ" in build_report({**ICT,"closed_ms":ms(NOW+dt.timedelta(seconds=1))},Q,NOW)
+    assert "Lý do vào lệnh: Dữ liệu thiếu hoặc cũ" in build_report({**ICT,"scan_slot_ms":0},Q,NOW)
+    assert "Lý do vào lệnh: Dữ liệu thiếu hoặc cũ" in build_report({**ICT,"closed_ms":ms(NOW+dt.timedelta(seconds=1))},Q,NOW)
 
 def test_ict_signature_does_not_transmit_token(monkeypatch):
     import zeus_hourly_report as m

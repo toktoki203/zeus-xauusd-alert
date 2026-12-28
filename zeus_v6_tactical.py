@@ -352,8 +352,43 @@ def _source(sym: str, d: Dict[str, Any]) -> str:
     return telegram_plain(source)
 
 
+def _one_line(value: Any, default: str = "—", limit: int = 145) -> str:
+    return " ".join(telegram_plain(value or default).split())[:limit]
+
+
+def _reason_label(reason: Any, *, regime: bool = False) -> str:
+    labels = {
+        "SWEEP_MSB_RECLAIM": "Quét thanh khoản → MSB → reclaim",
+        "QUANTUM_EXPANSION": "Xung lực mở rộng",
+        "COMPRESSION": "Thị trường nén, chưa xác nhận",
+        "SCATTER_PULLBACK_WAIT": "Chờ hồi xác nhận",
+        "VOLATILITY_SHOCK": "Biến động bất thường",
+        "FLASH_SHOCK_3.2_SIGMA": "Biến động đột biến",
+        "GARCH_SPIKE": "Biến động đột biến",
+        "TWELVE_VOLUME_UNAVAILABLE": "Thiếu volume xác nhận",
+        "EARLY_TRAP_VETO_LONG": "Bẫy tăng: chặn Long",
+        "WAIT_MSS_FVG": "Chờ MSS/FVG",
+        "BTC_RESEARCH_COST_EV_GATE": "Chưa đạt cổng R:R / chi phí / EV",
+        "UNVERIFIED_CRYPTO_SOURCE": "Chưa xác minh nguồn crypto",
+        "NONE": "Chưa đủ xác nhận",
+    }
+    return labels.get(str(reason), _one_line(reason, "Ngữ cảnh chưa xác định" if regime else "Chưa đủ điều kiện"))
+
+
+def _five_lines(trend: str, *, entry: Any = None, sl: Any = None, tp1: Any = None,
+                tp2: Any = None, reason: str) -> str:
+    """Exactly five fields; nullable levels stay nullable."""
+    return "\n".join([
+        f"Xu hướng: {trend}",
+        f"Entry: {_px(entry)}",
+        f"Stoploss: {_px(sl)}",
+        f"TP1/2: {_px(tp1)} / {_px(tp2)}",
+        f"Lý do vào lệnh: {_one_line(reason, limit=220)}",
+    ])
+
+
 def _setup_block(setup: Dict[str, Any], *, tracked: bool, gate: str) -> str:
-    """One ticket, always explicitly labelled research; tracked state wins over new candidates."""
+    """One immutable research ticket; never report a chart touch as a broker fill."""
     state = str(setup.get("state", "PENDING"))
     side = str(setup.get("side", "—"))
     title = {"PENDING": "CHỜ GIÁ VỀ ENTRY", "ACTIVE": "ĐÃ CHẠM ENTRY", "SWING_HOLD": "THEO DÕI SWING"}.get(state, state)
@@ -362,63 +397,64 @@ def _setup_block(setup: Dict[str, Any], *, tracked: bool, gate: str) -> str:
     elif state == "ACTIVE" and setup.get("tp1_hit"):
         title = "ĐÃ CHẠM TP1 · THEO DÕI"
     icon = "🟢" if side == "BUY" else "🔴" if side == "SELL" else "⚪"
-    lines = [f"{icon} {side} · {title} (mô phỏng) · THỰC THI {gate}",
-        f"Mã: {telegram_plain(setup.get('id','—'))}",
-        f"📍 Entry: {_px(setup.get('entry'))} · {telegram_plain(setup.get('zone_tag','—'))}",
-        f"🛑 SL*: {_px(setup.get('sl'))}",
-        f"🎯 TP1: {_px(setup.get('tp1'))} (40%)",
-        f"🏁 TP2: {_px(setup.get('tp2'))} (swing/chốt)",
-        f"📐 R:R ròng tới TP2: 1:{_px(setup.get('rr_net'))}"]
-    ev = setup.get("mc_ev_eff_r")
-    if isinstance(ev, (int,float)) and math.isfinite(ev):
-        lines.append(f"MC EV {ev:+.3f}R · mô phỏng, chưa hiệu chuẩn OOS")
-    wkb = setup.get("wkb_reject_pct")
-    if isinstance(wkb, (int,float)) and math.isfinite(wkb):
-        lines.append(f"WKB {wkb:.0f}% · heuristic, không phải xác suất tránh SL")
-    if state=="PENDING":
-        lines.append("Chờ hồi; hết hạn theo tracker, không Buy/Sell đuổi.")
-    lines.append(f"Gate thực thi: {gate} · không xác nhận khớp broker.")
-    return "\n".join(lines)
+    reason = " · ".join(filter(None, [_one_line(setup.get("zone_tag"), ""), _reason_label(setup.get("regime"), regime=True)]))
+    if side not in ("BUY", "SELL") or any(_px(setup.get(k))=="—" for k in ("entry", "sl", "tp1")):
+        return _five_lines("⚪ WAIT · ticket chưa đủ",reason="Không xác minh đủ Entry, SL, TP1; không xác nhận khớp broker.")
+    return _five_lines(
+        f"{icon} {side} · {title} (mô phỏng) · thực thi {gate}",
+        entry=setup.get("entry"), sl=setup.get("sl"), tp1=setup.get("tp1"),
+        tp2=setup.get("tp2"), reason=reason+" · không xác nhận khớp broker",
+    )
+
+
+def _shown_setup(sym: str, d: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], bool]:
+    """Select the same exact current ticket for both rendering and dedup."""
+    v6 = d.get("v6_plan") or {}
+    active = d.get("v6_active") if isinstance(d.get("v6_active"), dict) else None
+    if active and active.get("state") in ("PENDING", "ACTIVE", "SWING_HOLD") and active.get("side") in ("BUY", "SELL"):
+        # Never display a legacy crypto tracker on the new spot research feed.
+        if not (sym == "BTCUSD" and str(d.get("source", "")).startswith("Twelve Data") and active.get("source_basis")!="TWELVE_DATA:BTC/USD"):
+            return active, True
+    status = v6.get("status")
+    setup = v6.get("setup")
+    if status in ("SIGNAL_BUY","SIGNAL_SELL") and isinstance(setup,dict):
+        return setup, False
+    return None, False
 
 
 def _format_v6_caption_block(sym: str, d: Dict[str, Any]) -> Optional[str]:
     v6 = d.get("v6_plan")
     if not isinstance(v6, dict):
         return None
-    active = d.get("v6_active") if isinstance(d.get("v6_active"), dict) else None
-    gate = str(d.get("action_gate","WAIT"))
-    if active:
-        return _setup_block(active,tracked=True,gate=gate)
+    setup, tracked = _shown_setup(sym,d)
+    if setup is not None:
+        return _setup_block(setup,tracked=tracked,gate=str(d.get("action_gate","WAIT")))
     status = v6.get("status")
-    setup = v6.get("setup")
-    if status in ("SIGNAL_BUY","SIGNAL_SELL") and isinstance(setup,dict):
-        return _setup_block(setup,tracked=False,gate=gate)
-    ver=str(v6.get("version") or "6.0")
     if status in ("WAIT_NO_FEED","INSUFFICIENT_H1"):
-        return f"⏸️ v{ver} WAIT · không có dữ liệu xác minh"
-    if status == "BLOCKED":
-        return f"⛔ v{ver} WAIT · {telegram_plain(v6.get('block_reason','SHOCK'))}\nRange: {_px(v6.get('pool_lo'))}–{_px(v6.get('pool_hi'))}"
-    if status in ("WATCH","FILTERED_WAIT"):
-        return (f"⏸️ v{ver} WAIT · {telegram_plain(v6.get('block_reason') or v6.get('regime','—'))}\n"
-                f"Quan sát đóng M15: trên {_px(v6.get('watch_buy_above'))} / dưới {_px(v6.get('watch_sell_below'))}")
-    return None
+        return _five_lines("⚪ WAIT",reason="Không có dữ liệu xác minh")
+    reason = v6.get("block_reason")
+    if not reason or reason=="NONE":
+        reason = v6.get("regime") if status in ("WATCH","BLOCKED") else None
+    return _five_lines("⚪ WAIT" + (" · WATCH" if status=="WATCH" else ""),
+                       reason=_reason_label(reason)+" · không vào lệnh")
 
 
-def _fit_telegram_caption(base_text: str, extra_block: str, *, active_signal: bool=False, max_len: int=1000, version: str="6.0", snapshot_tf: str="M15") -> str:
-    """Prioritize the single ticket; preserve session header and important observation levels."""
+def _fit_telegram_caption(base_text: str, extra_block: str, *, active_signal: bool=False, max_len: int=1000, version: str="6.0", snapshot_tf: str="M15", source: str="", stamp: str="") -> str:
+    """Six lines: minimal context header + five-field ticket. No numeric context clutter."""
     lines=telegram_plain(base_text).splitlines()
     title=lines[0] if lines else f"ZEUS v{version}"
-    # Keep the actual execution gate, never replace WAIT with a tactical candidate.
-    context=[x for x in lines[1:] if x.startswith(("Nguồn:","Giá:","Giá ","PDH / PDL","Daily Open","Hộp Á","Bias ")) or "Nguồn " in x][:5]
-    title=title.replace("v4.3+",f"v{version} / v4.3+")
-    head=f"{title}\nKhung setup: M15 · snapshot {snapshot_tf} · bối cảnh H1" if snapshot_tf!="M15" else f"{title}\nKhung setup & snapshot: M15 · bối cảnh H1"
-    if active_signal:
-        head+=f"\nv{version} SETUP = nghiên cứu, không phải PASS thực thi"
-    core=f"{head}\n\n{extra_block}"
-    for line in context:
-        if len(core)+len(line)+1<=max_len:
-            core+="\n"+line
-    return core[:max_len]
+    title=title.replace("v4.3+",f"v{version}")
+    if f"v{version}" not in title:
+        title=title.replace("ZEUS",f"ZEUS v{version}",1)
+    # The current model/feed and closed-candle timeframe remain visible, including on photos.
+    head=f"{title} · M15"+(f"/ảnh {snapshot_tf}" if snapshot_tf!="M15" else "")
+    if stamp:
+        head+=f" · {_one_line(stamp)} VN"
+    if source:
+        head+=f" · {_one_line(source)}"
+    if "tạm tính" in telegram_plain(base_text):
+        head+=" · Á tạm tính"
+    return f"{head}\n{extra_block}"[:max_len]
 
 
 def _event_text(ev: Dict[str, Any]) -> str:
@@ -484,9 +520,9 @@ def enhance_notify_plan(
         block = _format_v6_caption_block(matched_sym, d)
         if block:
             is_sig = isinstance(d.get("v6_plan"), dict) and d["v6_plan"].get("status") in ("SIGNAL_BUY", "SIGNAL_SELL")
-            item["caption"] = _fit_telegram_caption(cap, block, active_signal=bool(is_sig or d.get("v6_active")), max_len=1000, version=str((d.get("v6_plan") or {}).get("version") or "6.0"), snapshot_tf=str(d.get("snapshot_timeframe") or "M15"))
+            item["caption"] = _fit_telegram_caption(cap, block, active_signal=bool(is_sig or d.get("v6_active")), max_len=1000, version=str((d.get("v6_plan") or {}).get("version") or "6.0"), snapshot_tf=str(d.get("snapshot_timeframe") or "M15"), source=_source(matched_sym,d), stamp=str(d.get("timestamp_vn") or ""))
             if is_sig:
-                shown=d.get("v6_active") or (d.get("v6_plan") or {}).get("setup")
+                shown,_=_shown_setup(matched_sym,d)
                 if isinstance(shown,dict) and shown.get("id"):
                     covered_new_setup.add(f"{shown['id']}:NEW_SETUP")
 
@@ -521,21 +557,19 @@ def enhance_notify_plan(
             tf=str(ev.get("tf") or "M15")
             stamp=pd.Timestamp(ev["closed_at"]).tz_convert(VN).strftime("%d/%m/%Y %H:%M") if ev.get("closed_at") else d.get("timestamp_vn","—")
             shown_sym="BTC/USD" if sym=="BTCUSD" and d.get("source","").startswith("Twelve Data") else sym
-            header = (f"🔔 ZEUS v{version} · {shown_sym} | {tf}\n"
-                      f"⏰ Nến đóng: {stamp} GMT+7\n"
-                      f"Nguồn: {_source(sym,d)}")
+            header = f"🔔 ZEUS v{version} · {shown_sym} · {tf} · {stamp} GMT+7 · {_source(sym,d)}"
             if kind == "NEW_SETUP":
                 # Match event id to the precise shown setup, not a subsequent candidate.
                 candidates=(d.get("v6_active"),v6.get("setup"),v6.get("setup_candidate"))
                 exact=next((x for x in candidates if isinstance(x,dict) and
                             f"{x.get('id')}:NEW_SETUP"==ev.get("event_id")),None)
                 body=_setup_block(exact,tracked=exact is d.get("v6_active"),gate=str(d.get("action_gate","WAIT"))) if exact else (
-                    _event_text(ev)+"\nỨng viên mô phỏng · không xác nhận khớp broker.")
+                    _five_lines("⚪ WAIT · NEW_SETUP chưa xác minh",reason="Không tìm thấy setup đúng mã sự kiện; không xác nhận khớp broker."))
             elif kind=="EARLY_REVERSAL":
                 body=_event_text(ev)+"\nSnapshot M30 · gate thực thi WAIT."
             else:
                 body=_event_text(ev)+"\nMô phỏng theo nguồn giá; không phải lệnh broker."
-            caption_txt=f"{header}\n\n{body}"[:1000]
+            caption_txt=f"{header}\n{body}"[:1000]
 
             use_img = img if (kind in ("NEW_SETUP", "FILLED", "SWING_HOLD", "STRONG_BOUNCE_EXIT", "EARLY_REVERSAL") and img) else None
             new_reserve[rkey] = now_iso
