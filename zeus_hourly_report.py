@@ -61,41 +61,46 @@ def quant_load():
         raise ValueError("current radar scan did not complete")
     return json.loads(pathlib.Path("docs/zeus_radar_state.json").read_text())
 
+def five_fields(trend, reason, entry=None, sl=None, tp1=None, tp2=None):
+    """Status only; missing/invalid levels never become a trade ticket."""
+    return [f"Xu hướng: {clean(trend)}", f"Entry: {px(entry)}",
+            f"Stoploss: {px(sl)}", f"TP1/2: {px(tp1)} / {px(tp2)}",
+            f"Lý do vào lệnh: {clean(reason)}"]
+
+
 def ict_lines(i, now):
     t = stamp(i.get("closed_ms"))
     slot = stamp(i.get("scan_slot_ms"))
     gen = stamp(i.get("generated_ms"))
     if (i.get("source")!="TWELVE_DATA_XAU_USD" or not fresh(t,now,25) or not fresh(gen,now,3)
         or slot!=t or not finite(i.get("price"))):
-        return ["⚪ ICT MASTER · WAIT / dữ liệu thiếu hoặc cũ", "Chưa xác nhận trạng thái nến hiện tại."], None
+        return ["🔹 ICT MASTER · XAU/USD · M15", *five_fields("⚪ WAIT", "Dữ liệu thiếu hoặc cũ")], None
     status = clean(i.get("decision"),"WAIT")
     label = "WAIT" if status.startswith(("WAIT","TD_")) or status=="INIT" else status
     reasons = {"WAIT_NO_VSA":"Thiếu volume xác nhận VSA",
                "WAIT_CONTEXT":"Thiếu ngữ cảnh đa khung",
-               "WAIT":"Chưa hội đủ sweep / MSS-CISD / FVG / retest"}
-    return [f"🔹 ICT MASTER · {label}",
-            f"M15 {at(t)} | Giá {px(i['price'])} | H4 {clean(i.get('htf'))}",
-            reasons.get(status, "Trạng thái scanner: "+status),
-            f"Setup: {clean(i.get('setup_stage'),'Chưa có')} | Theo dõi mô phỏng: {'Có' if i.get('research_trade_open') else 'Không'}"], t
+               "WAIT":"Chưa đủ sweep / MSS-CISD / FVG / retest"}
+    reason=reasons.get(status,"Scanner: "+status)
+    if i.get("research_trade_open"):
+        reason+=" · đang theo dõi mô phỏng"
+    return [f"🔹 ICT MASTER · XAU/USD · M15 {at(t)}",
+            *five_fields(label+" / H4 "+clean(i.get("htf")),reason)], t
+
 
 def quant_lines(s, now):
     d = (s.get("assets") or {}).get("XAUUSD") or {}
     t = stamp(d.get("closed_at"))
     if (d.get("source")!="Twelve Data XAU/USD" or not fresh(t,now,45)
         or not fresh(stamp(s.get("updated_at")),now,45) or d.get("stale") or not finite(d.get("price"))):
-        return ["⚪ QUANT 6.0 · WAIT / dữ liệu thiếu hoặc cũ", "Chưa xác nhận trạng thái nến hiện tại."], None
+        return ["🔸 QUANT 6.0 · XAU/USD · M15", *five_fields("⚪ WAIT", "Dữ liệu thiếu hoặc cũ")], None
     gate = clean(d.get("execution_gate"),"WAIT") if d.get("execution_source_verified") is True else "WAIT"
-    plan = d.get("v6_plan") or {}
-    candidate = plan.get("setup_candidate") or {}
-    ev = candidate.get("mc_ev_eff_r")
     active = d.get("v6_active") or {}
     reason = clean(d.get("reason"), "Chưa đạt cổng kiểm định")
-    evtext = f" | MC EV {ev:+.3f}R" if finite(ev) else ""
-    return [f"🔸 QUANT 6.0 · {gate}",
-            f"M15 {at(t)} | Giá {px(d['price'])} | {clean(d.get('regime'))}",
-            f"R_K {px(d.get('r_k'))} | Z20 {px(d.get('z20_model'))}{evtext}",
-            reason,
-            f"Theo dõi mô phỏng: {clean(active.get('state'),'Không')} (không phải khớp broker)"], t
+    reason=reason[:95]
+    if active.get("state"):
+        reason+=" · theo dõi "+clean(active.get("state"))+" (mô phỏng)"
+    return [f"🔸 QUANT 6.0 · XAU/USD · M15 {at(t)}", *five_fields(gate,reason)], t
+
 
 def btc_lines(s, now):
     """Read the existing v6.1 scan only: never fetch, register or execute a setup."""
@@ -108,8 +113,7 @@ def btc_lines(s, now):
         or d.get("stale") is not False or not fresh(t, now, 45)
         or not fresh(stamp(s.get("updated_at")), now, 45)
         or not finite(d.get("price"))):
-        return [title + " · WAIT",
-                "Twelve Data spot: không có nến mới hợp lệ. Không dùng nguồn thay thế."]
+        return [title+" · M15/M30 · Twelve Data spot", *five_fields("⚪ WAIT", "Không có nến mới hợp lệ; không dùng nguồn thay thế")]
     early = plan.get("early_reversal") or {}
     m15, m30 = early.get("M15"), early.get("M30")
     no_volume = not m15 or not m30 or "NO_VOLUME_OR_WARMUP" in (m15, m30)
@@ -122,34 +126,34 @@ def btc_lines(s, now):
                 "BUY (mô phỏng)" if status == "SIGNAL_BUY" else
                 "SELL (mô phỏng)" if status == "SIGNAL_SELL" else
                 "WATCH" if any(x in labels and x not in ("WAIT","NO_VOLUME_OR_WARMUP") for x in (m15,m30)) else "WAIT")
-    lines = [f"{title} · {research}",
-             f"M15 {at(t)} | Giá {px(d['price'])} | Twelve Data spot",
-             f"M15 {labels.get(m15, 'N/A')} · M30 {labels.get(m30, 'N/A')}"]
     reasons = {"TWELVE_VOLUME_UNAVAILABLE":"Thiếu volume đủ điều kiện",
                "EARLY_TRAP_VETO_LONG":"Cảnh báo bẫy tăng: chặn Long",
                "WAIT_MSS_FVG":"Chờ MSS/FVG xác nhận",
                "BTC_RESEARCH_COST_EV_GATE":"Chưa đạt kiểm định R:R / chi phí / EV"}
     if no_volume:
-        lines.append("Thiếu volume xác nhận; không kết luận fake pump.")
-    elif research in ("WAIT", "WATCH"):
-        lines.append(reasons.get(plan.get("block_reason"), "Chưa đủ điều kiện setup mới." ))
+        reason="Thiếu volume xác nhận; không kết luận fake pump"
+    else:
+        stages=[labels.get(x) for x in (m15,m30) if x in labels and x!="WAIT"]
+        reason=" · ".join(dict.fromkeys(stages)) if stages else reasons.get(plan.get("block_reason"),"Chưa đủ điều kiện setup mới")
     active = d.get("v6_active") or {}
-    # Only show actual current-feed tracker entries; never promote a candidate to broker fill.
+    fields={}
+    # A current-feed tracker (not a fresh signal) can still be reported distinctly.
     if active.get("source_basis") == "TWELVE_DATA:BTC/USD" and active.get("state") in ("PENDING","ACTIVE","SWING_HOLD"):
-        fields = [active.get(k) for k in ("entry","sl","tp1","tp2")]
-        if all(finite(x) for x in fields) and active.get("side") in ("BUY","SELL"):
-            lines.append(f"Theo dõi mô phỏng: {active['side']} · {active['state']}")
-            lines.append(f"Entry {px(fields[0])} | SL {px(fields[1])} | TP1 {px(fields[2])} | TP2 {px(fields[3])}")
-    lines.append("Thực thi WAIT · OI chưa xác minh; không phải lệnh broker.")
-    return lines
+        values = [active.get(k) for k in ("entry","sl","tp1")]
+        if all(finite(x) for x in values) and active.get("side") in ("BUY","SELL"):
+            tracked={"PENDING":"CHỜ GIÁ VỀ ENTRY","ACTIVE":"ĐÃ CHẠM ENTRY","SWING_HOLD":"THEO DÕI SWING"}[active["state"]]
+            research+=f" · {active['side']} {tracked} (mô phỏng)"
+            fields={k:active.get(k) for k in ("entry","sl","tp1","tp2")}
+    return [f"{title} · M15 {at(t)}/ảnh M30 · Twelve Data spot",
+            *five_fields(research+" · thực thi WAIT",reason+" · không phải lệnh broker",**fields)]
+
 
 def build_report(i,s,now):
     il,it = ict_lines(i,now)
     ql,qt = quant_lines(s,now)
-    times = "Hai engine cùng nến M15." if it and qt and it==qt else "Hai engine có thể khác thời điểm nến; không đồng nhất giá."
-    return "\n".join([f"📊 ZEUS | BÁO CÁO GIỜ {now.astimezone(VN):%d/%m %H:%M} GMT+7",
-                     "XAU/USD · Twelve Data (không phải OANDA)", "", *il, "", *ql, "", times, "", *btc_lines(s,now), "",
-                     "Chỉ báo cáo trạng thái. Setup mới & quản trị lệnh báo riêng; không tự giao dịch."])
+    times = "cùng nến M15" if it and qt and it==qt else "mốc nến có thể khác nhau"
+    return "\n".join([f"📊 ZEUS | {now.astimezone(VN):%d/%m %H:%M} VN · Twelve Data (không phải OANDA) · {times}", "", *il, "", *ql, "", *btc_lines(s,now)])
+
 
 def telegram_call(token, method, body):
     response = post("https://api.telegram.org/bot"+token+"/"+method, body)
