@@ -5,7 +5,7 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
 VN=timezone(timedelta(hours=7))
-SYMBOLS=("XAUUSD","BTCUSD","USTEC")
+from zeus_market_policy import SYMBOLS
 def canonical(x):
     return json.dumps(x,ensure_ascii=False,separators=(",",":"),allow_nan=False)
 def cell(x):
@@ -71,7 +71,7 @@ def collect(paths,day,out):
                       "execution_basis":"MODEL_REFERENCE_NOT_BROKER_FILL"}
                 row={**base,**setup_fields(plan.get("setup_candidate") or plan.get("setup"),"candidate_"),
                      **setup_fields(d.get("v6_active"),"tracked_")}
-                decisions.append(row); n_input=0; input_status="NOT_CAPTURED"
+                decisions.append(row); n_input=0; input_status="MARKET_CLOSED_NOT_REQUESTED" if d.get("data_mode")=="MARKET_CLOSED" else "NOT_CAPTURED"
                 try:
                     m=json.loads(read_member(z,sym+"_input.json"))
                     b=read_member(z,sym+"_input.csv")

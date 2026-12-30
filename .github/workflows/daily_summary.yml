@@ -1,9 +1,7 @@
 name: ZEUS Quant Daily Dashboard Summary
 
 on:
-  schedule:
-    # 23:55 GMT+7 (16:55 UTC), Monday to Friday
-    - cron: '55 16 * * 1-5'
+  # Legacy daily export/Telegram dashboard is now manual-only.
   workflow_dispatch:
 
 jobs:

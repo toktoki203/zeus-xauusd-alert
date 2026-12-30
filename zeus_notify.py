@@ -4,9 +4,10 @@ from zoneinfo import ZoneInfo
 from datetime import datetime,timedelta,timezone
 import requests
 from zeus_quant_engine import STATE_FILE,DATA,OUT,VN,atomic,read_json
+from zeus_market_policy import CORE_SYMBOLS, FOREX_SYMBOLS, SYMBOLS, display_symbol, is_crypto_only, source_label, source_basis
 DELIVERY=DATA/"telegram_delivery.json"
 PLAN=DATA/"telegram_plan.tmp"
-SYMS=("XAUUSD","BTCUSD","USTEC")
+SYMS=SYMBOLS
 
 def fmt(a):
     if isinstance(a,(int,float)) and not isinstance(a,bool) and math.isfinite(a): return f"{a:,.2f}"
@@ -114,82 +115,117 @@ def daily_amd_caption(d,now,kind="AMD NGÀY"):
         f"Bias {v('bias')} · R_K {fmt(d.get('r_k'))} · W2 {fmt(d.get('w2_z'))} · Guard {fmt(d.get('v43_guard'))}\n"
         "WAIT: chờ sweep/reclaim, MSS, retest và các cổng đã kiểm định. Không xác nhận lệnh.")[:1000]
 
-def make_plan(snap,previous,now,bootstrap=False,allow_daily=True):
-    output=[];reserve=valid_reservations(previous,now)
+def briefing_slot(now):
+    """Fixed VN briefing windows, one reservation per slot. No catch-up spam.
+
+    A 60-minute delivery grace covers an ordinary half-hour cron delay;
+    after the window, wait until the next scheduled briefing.
+    """
     v=now.astimezone(VN)
-    session=pre_session(now)
-    active=active_session(now)
-    def add(key,text,once=False,image=None):
-        old=reserve.get(key)
-        if old and (once or now-datetime.fromisoformat(old)<timedelta(hours=1)):return False
-        reserve[key]=now.isoformat();output.append({"caption":text,"image":image});return True
+    if is_crypto_only(now):
+        slots=((8,0,"BTC cuối tuần"),)
+    elif v.weekday()<5:
+        slots=((14,30,"Đầu phiên Âu"),(19,30,"Đầu phiên Mỹ"))
+    else:
+        return None
+    for hour,minute,label in slots:
+        opening=v.replace(hour=hour,minute=minute,second=0,microsecond=0)
+        deadline=opening+timedelta(minutes=60)
+        if opening<=v<deadline:
+            return f"BRIEF_V2:{v.date()}:{hour:02d}{minute:02d}",label,deadline
+    return None
+
+
+def source_ok(sym,d):
+    if sym not in SYMBOLS:return False
+    expected_mode="LIVE_API" if sym=="BTCUSD" else "ALTERNATE"
+    return d.get("data_mode")==expected_mode and d.get("source")==source_label(sym)
+
+
+def brief_asset_line(sym,d,now):
+    """One concise source-locked research status; never invent missing levels."""
+    d=d if isinstance(d,dict) else {}
+    title=display_symbol(sym)
+    source=str(d.get("source") or "NO_FEED")
+    label="OKX perp" if sym=="BTCUSD" else source_label(sym)
+    if sym=="XAUUSD":label+=" (không phải OANDA)"
+    if d.get("data_mode")=="MARKET_CLOSED":
+        return f"· {title}: Đóng phiên"
+    if not source_ok(sym,d) or not age_ok(d,now):
+        status="Không đủ nến mới"
+        if source!=source_label(sym):status="Nguồn sai/thiếu";label="kỳ vọng "+label
+    else:
+        orb=d.get("ny_orb") or {}
+        orb_ticket=orb.get("ticket") or {}
+        if sym=="XAUUSD" and orb_ticket.get("state") in ("PENDING","ACTIVE") and orb_ticket.get("source_basis")==source_basis(sym):
+            return f"· {title}: {orb_ticket.get('side','—')} NY ORB (mô phỏng) | {label}"[:123]
+        tracked=d.get("v6_active") or {}
+        if tracked.get("state") in ("PENDING","ACTIVE","SWING_HOLD") and tracked.get("side") in ("BUY","SELL") and tracked.get("source_basis")==source_basis(sym):
+            state={"PENDING":"chờ entry","ACTIVE":"theo dõi","SWING_HOLD":"swing"}[tracked["state"]]
+            status=f"{tracked['side']} {state} (mô phỏng)"
+        else:
+            status="Theo dõi · chưa có kèo"
+    return f"· {title}: {status} | {label}"[:123]
+
+
+def make_plan(snap,previous,now,bootstrap=False,allow_daily=True):
+    """Only consolidated timed briefs and actual modeled lifecycle transitions.
+    Legacy bootstrap/allow_daily arguments retained for callers. No bootstrap,
+    WAIT heartbeat, recovery chatter, daily autonomous AMD or PRE_EXPANSION.
+    """
+    output=[];reserve=valid_reservations(previous,now)
     assets=snap.get("assets") or {}
-    btc=assets.get("BTCUSD") or {}
-    if btc.get("source","").startswith("Twelve Data BTC/USD") and btc.get("data_mode")=="NO_FEED":
-        add("TD_BTC:NO_FEED","⚪ ZEUS v6.1 · BTC/USD · WAIT\nTwelve Data không có nến mới xác minh. Không dùng nguồn thay thế, không snapshot giá.",True)
-    elif btc.get("source","").startswith("Twelve Data BTC/USD") and age_ok(btc,now):
-        if "TD_BTC:NO_FEED" in reserve and btc.get("snapshot_image"):
-            if add("TD_BTC:RECOVER:"+str(btc.get("closed_at")),"🟢 ZEUS v6.1 · BTC/USD · Twelve Data khôi phục dữ liệu\nSnapshot M30 · nghiên cứu, không phải lệnh.",True,btc["snapshot_image"]):
-                reserve.pop("TD_BTC:NO_FEED",None)
-    # A single neutral startup confirmation on first rollout. No trading call.
-    if bootstrap and not session and not active:
-        statuses="\n".join(f"{sym}: {fmt((assets.get(sym) or {}).get('action_gate','WAIT'))} | {fmt((assets.get(sym) or {}).get('source','NO_FEED'))}" for sym in SYMS)
-        gold=assets.get("XAUUSD") or {}
-        image=gold.get("snapshot_image") if gold.get("snapshot_image")=="snapshots/XAUUSD_amd_latest.png" and age_ok(gold,now) else None
-        sent=add("BOOTSTRAP:V43",("ZEUS v4.3+ · RADAR ONLINE\nKiểm tra kết nối bot / dữ liệu, không phải tín hiệu đặt lệnh.\n"+statuses+"\nNhận bản tin phiên và cảnh báo xung khi đủ dữ liệu. PASS vẫn khóa.")[:1000],True,image)
-        # Avoid both startup + regular briefings in the same run.
-        if sent:return output,reserve
-    gold=assets.get("XAUUSD") or {}
-    daily_key=f"DAILY_AMD:{v.date()}:XAUUSD"
-    daily_pending=allow_daily and daily_amd_ready(gold,now) and daily_key not in reserve
-    if daily_pending and not session and not active:
-        if add(daily_key,daily_amd_caption(gold,now),True,gold["snapshot_image"]):
-            output[-1]["require_image"]=True
-    for sym in SYMS:
-        d=assets.get(sym)
-        if not isinstance(d,dict):continue
-        image=d.get("snapshot_image") if d.get("snapshot_image")=="snapshots/"+sym+"_amd_latest.png" and age_ok(d,now) else None
-        if session:
-            slot,name,opening=session
-            title=f"TRƯỚC PHIÊN {name} · mở {opening:%H:%M} VN"
-            body=caption(sym,d,title,now) if age_ok(d,now) else (
-                f"ZEUS · {sym} · {title}\nĐỨNG NGOÀI — chưa có nến mới được xác nhận. "
-                f"Nguồn {fmt(d.get('source'))} · Nến cuối {fmt(d.get('timestamp_vn'))}")
-            merged_daily=sym=="XAUUSD" and daily_pending and image is not None
-            if merged_daily:
-                body=daily_amd_caption(d,now,"AMD NGÀY + "+title)
-            if add(f"BRIEFING:{v.date()}:{slot}:{sym}",body,True,image):
-                output[-1]["deadline"]=opening.isoformat()
-                if merged_daily:
-                    reserve[daily_key]=now.isoformat()
-                    output[-1]["require_image"]=True
-            continue
-        if active and sym=="XAUUSD":
-            slot,name,local=active
-            prefix=f"IN_SESSION:{local.date()}:{slot}:XAUUSD:"
-            key=prefix+f"{local.hour:02d}"
-            recent=any(k.startswith(prefix) and now-datetime.fromisoformat(stamp)<timedelta(minutes=50)
-                       for k,stamp in reserve.items())
-            if not recent:
-                fresh=(fresh_amd_snapshot(d,now) and (d.get("amd_plan") or {}).get("asia_complete") is True)
-                if fresh:
-                    text=in_session_caption(d,now,name)
-                else:
-                    text=(f"ZEUS · XAUUSD | TRONG PHIÊN {name} · {v:%H:%M %d/%m} VN\n"
-                          f"WAIT — dữ liệu/ảnh AMD chưa đủ hoặc nến đã cũ. Nguồn {fmt(d.get('source'))}; "
-                          f"nến cuối {fmt(d.get('timestamp_vn'))}. Không phát mức giá/lệnh chưa xác minh.")
-                if add(key,text,True,image if fresh else None):
-                    output[-1]["deadline"]=(now+timedelta(minutes=10)).isoformat()
-                    if fresh:
-                        output[-1]["require_image"]=True
-                        if daily_pending:reserve[daily_key]=now.isoformat()
-            continue
-        if d.get("data_mode")!="LIVE_API" or not age_ok(d,now):continue
-        if d.get("action_gate")=="PRE_EXPANSION":
-            add(f"{sym}:PRE_EXPANSION",caption(sym,d,"PRE_EXPANSION",now),image=image)
-        # No PASS dispatch unless actual live execution has been independently calibrated.
+    crypto_only=is_crypto_only(now)
+    # Retained MARKET_CLOSED placeholders must never leak to weekend delivery.
+    allowed=("BTCUSD",) if crypto_only else tuple(sym for sym in (*CORE_SYMBOLS,*FOREX_SYMBOLS) if sym in assets)
+    allowed_assets={sym:assets[sym] for sym in allowed if sym in assets and isinstance(assets[sym],dict)}
+    slot=briefing_slot(now) if allow_daily else None
+    if slot:
+        key,title,deadline=slot
+        if key not in reserve:
+            v=now.astimezone(VN)
+            briefing_symbols=("BTCUSD",) if crypto_only else (*CORE_SYMBOLS,*(s for s in FOREX_SYMBOLS if s in allowed_assets and allowed_assets[s].get("data_mode")!="MARKET_CLOSED"))
+            lines=[f"📊 ZEUS · {title} · {v:%H:%M %d/%m} VN",*(brief_asset_line(sym,assets.get(sym),now) for sym in briefing_symbols),"Nghiên cứu · không đặt lệnh."]
+            # A single fresh chart may accompany the consolidated caption; no
+            # independent photo/WAIT send. Conference of all assets stays one message.
+            photo_sym="BTCUSD" if crypto_only else "XAUUSD"
+            photo=allowed_assets.get(photo_sym) or {}
+            image=None
+            if source_ok(photo_sym,photo) and age_ok(photo,now) and photo.get("snapshot_image")==f"snapshots/{photo_sym}_amd_latest.png":
+                image=photo["snapshot_image"]
+            reserve[key]=now.isoformat()
+            output.append({"key":key,"caption":"\n".join(lines)[:1000],"image":image,"deadline":deadline.isoformat()})
     from zeus_v6_tactical import enhance_notify_plan
-    output,reserve=enhance_notify_plan(snap,previous,now,output,reserve,bootstrap=bootstrap,allow_daily=allow_daily)
+    event_assets={sym:d for sym,d in allowed_assets.items() if age_ok(d,now) and source_ok(sym,d)}
+    output,reserve=enhance_notify_plan({"assets":event_assets},previous,now,output,reserve,event_only=True)
+    if "XAUUSD" in event_assets:
+        from zeus_ny_orb import VERSION,BASIS
+        import pandas as pd
+        asset=event_assets["XAUUSD"]
+        orb=asset.get("ny_orb") or {}
+        labels={"NEW_SETUP":"ENTRY MÔ PHỎNG","TP1":"TP1 · CHỐT 60% / BE+0.05R cho 40%",
+                "SL":"CHẠM SL","TP1_BE":"CHẠM BE","TP2":"CHẠM TP2",
+                "TIME":"HẾT 24 NẾN H1","TP1_TIME":"HẾT 24 NẾN H1 SAU TP1"}
+        for ev in orb.get("events",[]) if orb.get("version")==VERSION else []:
+            if not isinstance(ev,dict):continue
+            ticket=ev.get("ticket") or {};kind=ev.get("kind")
+            if not isinstance(ticket,dict) or kind not in labels or ticket.get("source_basis")!=BASIS or ticket.get("model")!=VERSION or ticket.get("side") not in ("BUY","SELL"):continue
+            key="ORB:"+str(ev.get("event_id"))
+            if ev.get("event_id")!=str(ticket.get("id"))+":"+kind or key in reserve:continue
+            try:
+                stamp=pd.Timestamp(ev["closed_at"])
+                if stamp.tzinfo is None or stamp>pd.Timestamp(asset["closed_at"]) or not timedelta(0)<=now-stamp<=timedelta(minutes=65):continue
+                if not all(math.isfinite(float(ticket[k])) for k in ("entry","sl","tp1","tp2")):continue
+            except (KeyError,TypeError,ValueError):continue
+            side=ticket["side"]; icon="🟢" if side=="BUY" else "🔴"
+            body=(f"🔔 ZEUS NY ORB V2 · XAUUSD · H1 · {stamp.tz_convert(VN):%d/%m %H:%M} VN\n"
+                  f"{icon} {side} · {labels[kind]} (mô phỏng)\n"
+                  f"📍 Entry: {fmt(ticket['entry'])}\n"
+                  f"🛑 SL: {fmt(ticket['sl'])}\n"
+                  f"🎯 TP1: {fmt(ticket['tp1'])} | TP2: {fmt(ticket['tp2'])}\n"
+                  f"OR phá biên + EMA21/50 H1/D1 · Twelve Data XAU/USD (không phải OANDA) · WAIT thực thi, không xác nhận khớp broker.")
+            reserve[key]=now.isoformat()
+            output.append({"key":key,"caption":body,"image":None})
     return output,reserve
 
 def send_plan(msgs,token,chat):
@@ -199,14 +235,18 @@ def send_plan(msgs,token,chat):
         try:
             deadline=msg.get("deadline")
             if deadline and datetime.now(timezone.utc)>=datetime.fromisoformat(deadline):
-                print("Briefing expired before delivery")
+                print("ZEUS_BRIEF_SKIPPED_EXPIRED")
                 continue
             img=msg.get("image")
             if img and img not in {"snapshots/"+sym+"_amd_latest.png" for sym in SYMS}:raise ValueError("Invalid image")
             path=OUT/(img or "")
-            if msg.get("require_image") and (not img or not path.is_file()):
-                raise ValueError("Required AMD image is missing")
+            image_ok=False
             if img and path.is_file():
+                with path.open("rb") as handle:
+                    image_ok=handle.read(8)==b"\x89PNG\r\n\x1a\n"
+            if msg.get("require_image") and not image_ok:
+                raise ValueError("Required AMD PNG image is missing or invalid")
+            if image_ok:
                 with path.open("rb") as photo:
                     r=requests.post("https://api.telegram.org/bot"+token+"/sendPhoto",data={"chat_id":chat,"caption":telegram_plain(msg["caption"])[:1000]},files={"photo":photo},timeout=25)
             else:
@@ -229,7 +269,7 @@ def main():
             if not timedelta(0)<=now-datetime.fromisoformat(snap["updated_at"])<=timedelta(minutes=20):raise ValueError
         except (KeyError,TypeError,ValueError):raise SystemExit("Missing/stale scan snapshot; not sent.")
         event=os.getenv("GITHUB_EVENT_NAME")
-        msgs,res=make_plan(snap,read_json(DELIVERY,{}),now,a.bootstrap and event!="push",allow_daily=event!="push")
+        msgs,res=make_plan(snap,read_json(DELIVERY,{}),now,allow_daily=event in (None,"schedule","workflow_dispatch"))
         atomic(DELIVERY,res);atomic(PLAN,msgs);print("Planned",len(msgs));return
     msgs=read_json(PLAN,[]);PLAN.unlink(missing_ok=True);send_plan(msgs,token,chat)
 

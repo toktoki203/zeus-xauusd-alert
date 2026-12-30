@@ -26,7 +26,7 @@ html{scroll-padding-top:10px}
 @media(max-width:1100px){.chartgrid{grid-template-columns:1fr}#stats{grid-template-columns:repeat(4,1fr)}}
 @media(max-width:600px){#stats{grid-template-columns:repeat(2,1fr)}#motion .panel{padding:12px}#motion canvas{height:250px}#motion .tools{gap:5px}#motion .tools>*{padding-inline:6px}#motion .metric b{font-size:.91rem}#quartiles{gap:5px}#quartiles .metric{padding:5px}.legend{gap:7px}}
 </style></head>
-<body><header><div class="mast"><a class="brand" href="#main"><span class="glyph" aria-hidden="true">ϟ</span><span>ZEUS / Quant Terminal</span></a><div class="control"><label for="symbols" id="screenreader-data">Mã tài sản</label><select id="symbols"><option>XAUUSD</option><option>BTCUSD</option><option>USTEC</option></select><button id="refresh" type="button">↻ Làm mới</button></div></div><nav class="nav" aria-label="Các tầng Radar"><a href="#motion">Giá &amp; mô phỏng</a><a href="#gate">01 Quyết định</a><a href="#amd">02 AMD &amp; MC</a><a href="#liq">03 Thanh khoản</a><a href="#candle">04 Nến 3D</a><a href="#rules">05 Quy tắc &amp; Công thức</a></nav></header>
+<body><header><div class="mast"><a class="brand" href="#main"><span class="glyph" aria-hidden="true">ϟ</span><span>ZEUS / Quant Terminal</span></a><div class="control"><label for="symbols" id="screenreader-data">Mã tài sản</label><select id="symbols"><option value="XAUUSD">XAUUSD</option><option value="BTCUSD">BTC · xem nguồn</option><option value="USTEC">NASDAQ · NDX</option><option value="USOIL">USOIL · WTI</option><option value="EURUSD">EURUSD</option><option value="GBPUSD">GBPUSD</option><option value="USDJPY">USDJPY</option></select><button id="refresh" type="button">↻ Làm mới</button></div></div><nav class="nav" aria-label="Các tầng Radar"><a href="#motion">Giá &amp; mô phỏng</a><a href="#gate">01 Quyết định</a><a href="#amd">02 AMD &amp; MC</a><a href="#liq">03 Thanh khoản</a><a href="#candle">04 Nến 3D</a><a href="#rules">05 Quy tắc &amp; Công thức</a></nav></header>
 <main id="main"><div id="notice" class="statusline" role="status">Đang chờ phản hồi từ engine…</div>
 <section id="motion" class="section">
 <div class="chartgrid">
@@ -61,6 +61,8 @@ const $=id=>document.getElementById(id), esc=x=>String(x??'—').replace(/[&<>"'
 const value=(x,n=2)=>typeof x==='number'&&Number.isFinite(x)?x.toLocaleString('en-US',{maximumFractionDigits:n}):'—';
 const num=x=>typeof x==='number'&&Number.isFinite(x); const text=(x,f='—')=>typeof x==='string'&&x.trim()?x:f;
 const f=(x,s='',n=2)=>num(x)?value(x,n)+s:'—';
+const pf=x=>f(x,'',['EURUSD','GBPUSD'].includes(selected())?5:selected()==='USDJPY'?3:2);
+const nameOf=s=>s==='BTCUSD'?'BTC (xem nguồn)':s==='USTEC'?'NASDAQ · NDX':s;
 const display=(x,s='')=>typeof x==='number'?f(x,s):text(x);
 const date=x=>typeof x==='string'&&/(?:Z|[+-]\d\d:\d\d)$/i.test(x)?Date.parse(x):NaN;
 const vn=x=>Number.isFinite(date(x))?new Intl.DateTimeFormat('vi-VN',{timeZone:'Asia/Ho_Chi_Minh',dateStyle:'short',timeStyle:'medium',hourCycle:'h23'}).format(new Date(date(x)))+' GMT+7':text(x);
@@ -73,7 +75,7 @@ const metric=(key,x)=>'<div class="metric"><span>'+esc(key)+'</span><b>'+esc(x)+
 const metrics=x=>'<div class="metrics">'+x.map(([k,v])=>metric(k,v)).join('')+'</div>';
 const mood=x=>/^PASS/.test(x)?'pass':/BLOCK|FAIL|INVALID/.test(x)?'block':/WARN|PRE_EXPANSION|ALERT/.test(x)?'warn':'';
 const tag=x=>'<span class="gate '+mood(x)+'">'+esc(x)+'</span>';
-const range=x=>Array.isArray(x)&&x.length===2&&x.every(num)?f(x[0])+' ↔ '+f(x[1]):'—';
+const range=x=>Array.isArray(x)&&x.length===2&&x.every(num)?pf(x[0])+' ↔ '+pf(x[1]):'—';
 const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
 let data=null, err='', busy=false, points=[], dragging=null;
 function selected(){return $('symbols').value;}
@@ -93,7 +95,7 @@ function bindMotion(d,g){
  tape=bars.filter(b=>num(b.c)&&Number.isFinite(date(b.t))).slice(-192);
  const key=[selected(),d.closed_at,tape.length].join('/');
  if(frameKey!==key){frameKey=key;stopTape();cursor=-1;$('scrub').max=Math.max(1,tape.length);$('scrub').value=tape.length;}
- $('instrument').textContent=selected()+'  /  M15  ·  '+g;
+ $('instrument').textContent=nameOf(selected())+'  /  M15  ·  '+g;
  $('basis').textContent=tape.length?text(d.source)+' · '+tape.length+' nến đóng':'Chưa có nến';
  $('styleBtn').disabled=prior||!tape.length;
  $('styleBtn').textContent=prior?'Chỉ có close':lineMode?'Nến':'Đường giá';
@@ -119,10 +121,10 @@ function drawTape(){
  const last=a.at(-1),ohlc=num(last?.o)&&!lineMode,d=sourceData;
  if(!a.length){label('Chưa có nến từ engine',w/2,h/2,'#b2c2d6','center');$('last').textContent='—';$('stats').textContent=$('tempo').textContent=$('readout').textContent='';return}
  const dif=last.c-a[0].c;
- $('last').innerHTML=esc(f(last.c))+' <small style="color:'+(dif>=0?mint:pink)+'">'+(dif>0?'+':'')+f(dif/a[0].c*100,'%')+'</small>';
+ $('last').innerHTML=esc(pf(last.c))+' <small style="color:'+(dif>=0?mint:pink)+'">'+(dif>0?'+':'')+f(dif/a[0].c*100,'%')+'</small>';
  const hi=Math.max(...a.map(b=>b.h??b.c)),lo=Math.min(...a.map(b=>b.l??b.c)),span=hi-lo||hi*.001||1;
  const W=w-72,H=h-50,dx=W/a.length,x=i=>(i+.5)*dx,y=p=>14+(hi-p)*H/span;
- for(let j=0;j<=4;j++){let p=hi-span*j/4;path([[0,y(p)],[W,y(p)]],'#23354b');label(f(p),w-2,y(p)+4,'#99aec8','right')}
+ for(let j=0;j<=4;j++){let p=hi-span*j/4;path([[0,y(p)],[W,y(p)]],'#23354b');label(pf(p),w-2,y(p)+4,'#99aec8','right')}
  if(end===tape.length&&d.amd_plan?.asia_complete)for(let p of [d.amd_plan.asia_high,d.amd_plan.asia_low])if(num(p)&&p>=lo&&p<=hi)path([[0,y(p)],[W,y(p)]],blue,1,false,true);
  let count=w<510?3:5;
  for(let j=0;j<count;j++){let i=Math.round(j*(a.length-1)/(count-1));if(j&&i===0)continue;let dt=new Date(date(a[i].t)+25200000).toISOString();label((w>=510?dt.slice(8,10)+' / ':'')+dt.slice(11,16),clamp(x(i),20,W-15),h-9,undefined,'center')}
@@ -137,7 +139,7 @@ function drawTape(){
  const i=cursor>=0?clamp(Math.floor(cursor/dx),0,a.length-1):a.length-1,b=a[i];
  path([[x(i),6],[x(i),H+19]],'#8398ad',1,false,true);path([[0,y(b.c)],[W,y(b.c)]],mint,1,false,true);
  ctx.beginPath();ctx.arc(x(i),y(b.c),4,0,Math.PI*2);ctx.fillStyle=gold;ctx.fill();
- $('readout').textContent=(end<tape.length?'Phát lại · ':'')+vn(b.t)+'  ·  '+(num(b.o)?'O '+f(b.o)+'   H '+f(b.h)+'   L '+f(b.l)+'   ':'')+'C '+f(b.c);
+ $('readout').textContent=(end<tape.length?'Phát lại · ':'')+vn(b.t)+'  ·  '+(num(b.o)?'O '+pf(b.o)+'   H '+pf(b.h)+'   L '+pf(b.l)+'   ':'')+'C '+pf(b.c);
  const now=end===tape.length&&i===a.length-1;
  $('tempo').textContent=num(b.z)&&Math.abs(b.z)>=1.5?'Giá kéo giãn · theo dõi nhịp hồi':now&&d.v_t*d.a_t<0?'Động lượng chậm lại':'M15 · '+vn(b.t);
  $('stats').innerHTML=[['β 8',f(b.b8,'',4)],['β 16',f(b.b16,'',4)],['β 64',f(b.b64,'',4)],['Z20',f(b.z,'σ')],['K · 4 qubit',f(b.k,'',4)],['Vận tốc',now?f(d.v_t,'',4):'—'],['Gia tốc',now?f(d.a_t,'',4):'—']].map(p=>metric(...p)).join('');
@@ -145,7 +147,7 @@ function drawTape(){
 function distribution(){
  const d=sourceData,mode=$('scenario').value,obj=d.model_display?.[mode],key=mode==='base'?'mc_':'mc_stress_';
  const values=['q10','q50','q90'].map(k=>d[key+k]);
- $('quartiles').innerHTML=values.map((v,i)=>metric(['Q10','Q50','Q90'][i],f(v))).join('');
+ $('quartiles').innerHTML=values.map((v,i)=>metric(['Q10','Q50','Q90'][i],pf(v))).join('');
  const {w,h,ctx,path,label}=plotArea('fan');
  $('fanNote').textContent='Q10–Q90 bao phủ 80% mô phỏng ở từng mốc. Dải này không đo tỷ lệ thắng.';
  if(!values.every(num)||!num(d.price)){label('Chưa có phân phối',w/2,h/2,undefined,'center');$('fanNote').textContent='Thiếu kết quả từ engine.';return}
@@ -161,7 +163,7 @@ function distribution(){
  for(let k of ['q10','q50','q90']){path(curve(k),k==='q50'?gold:blue,1.5);label(k.toUpperCase(),w-58,y(a.at(-1)[k])+4)}
  for(let t of [0,24,48,72])label(t+'h',x({hours:t}),160,undefined,t?'center':'left');
  let hist=obj.density;
- if(hist){let peak=Math.max(...hist.mass);hist.mass.forEach((v,i)=>{ctx.fillStyle=(hist.edges[i]+hist.edges[i+1])/2<d.price?pink:mint;ctx.fillRect(i*w/64,h-49*v/peak,w/64-1,49*v/peak)});label('Giá cuối kỳ · '+f(obj.paths)+' đường',0,181);$('fanNote').textContent+=' Histogram từ '+f(hist.edges[0])+' đến '+f(hist.edges.at(-1))+', ẩn '+f(hist.outside*100,'%')+' ở hai đuôi.'}
+ if(hist){let peak=Math.max(...hist.mass);hist.mass.forEach((v,i)=>{ctx.fillStyle=(hist.edges[i]+hist.edges[i+1])/2<d.price?pink:mint;ctx.fillRect(i*w/64,h-49*v/peak,w/64-1,49*v/peak)});label('Giá cuối kỳ · '+f(obj.paths)+' đường',0,181);$('fanNote').textContent+=' Histogram từ '+pf(hist.edges[0])+' đến '+pf(hist.edges.at(-1))+', ẩn '+f(hist.outside*100,'%')+' ở hai đuôi.'}
 }
 $('scenario').onchange=distribution;
 $('windowBars').onchange=drawTape;
@@ -187,22 +189,22 @@ function render(){
   $('notice').textContent=banner;
   $('notice').classList.toggle('warn',Boolean(err||data?.warning||data&&!fresh));
   const run=String(data?.source?.run_id??'');
-  $('gate-data').innerHTML='<article class="panel span4 headline main-gate"><p class="overline">'+esc(selected())+' · Giá snapshot</p><div class="title">'+esc(f(d.price))+'</div><p>'+tag(g)+'</p><p class="reason">'+esc(reason)+'</p>'+(eligible?rows([['Entry',f(d.entry)],['SL*',f(d.sl_star)],['TP',f(d.tp_target)]])+fine('Phiếu do engine xuất. Không xác nhận khớp lệnh.'):'')+'</article>'
+  $('gate-data').innerHTML='<article class="panel span4 headline main-gate"><p class="overline">'+esc(nameOf(selected()))+' · Giá snapshot</p><div class="title">'+esc(pf(d.price))+'</div><p>'+tag(g)+'</p><p class="reason">'+esc(reason)+'</p>'+(eligible?rows([['Entry',pf(d.entry)],['SL*',pf(d.sl_star)],['TP',pf(d.tp_target)]])+fine('Phiếu do engine xuất. Không xác nhận khớp lệnh.'):'')+'</article>'
   +panel(4,'Regime & thiên hướng',rows([['Regime',text(d.regime)],['AMD bias',text(a.bias??ctx.bias,derivedBias(d)??'—')],['Nhịp',num(d.v_t)&&num(d.a_t)?d.v_t*d.a_t<0?'Giảm tốc':d.v_t*d.a_t>0?'Tăng tốc':'Đi ngang':'—'],['Wasserstein-2 Z',f(d.w2_z,'σ')],['Rₖ',f(d.r_k,'×')],['VRₜ / ER',f(d.vr_t)+' / '+f(d.er_day)],['Phase Guard',text(d.v43_guard)]])+fine('Bias quan sát không phải xác suất hoặc tín hiệu.'))
   +panel(4,'Hồ sơ nguồn',rows([['Nguồn giá',text(d.source??p.ohlcv_feed)],['Chế độ dữ liệu',mode],['Nến đóng',candle],['Engine quét',scan],['Gate gốc',r],['Snapshot',fresh?'Đủ tiêu chí mới':'Tham khảo / chưa xác minh']])+(/^\d{1,30}$/.test(run)?'<p class="fine"><a href="https://github.com/toktoki203/zeus-xauusd-alert/actions/runs/'+run+'" target="_blank" rel="noopener noreferrer">Mở lần chạy GitHub Actions ↗</a></p>':''));
   const pos=a.htf_pos_pct, marker=num(pos)?'<i aria-hidden="true" style="left:'+clamp(pos,0,100)+'%"></i>':'';
   const marks='<div class="range" aria-hidden="true">'+marker+'</div><div class="range-text"><span>Discount ≤29,5</span><span>EQ 45–55%</span><span>Premium ≥70,5</span></div>';
   const qualifiedMC=[d.mc_q10,d.mc_q50,d.mc_q90].every(num);
-  $('amd-data').innerHTML=panel(7,'Bản đồ AMD & Dealing Range',rows([['Pha AMD',text(a.amd_phase)],['Daily Open',f(a.daily_open??d.day_open)],['PDH / PDL',f(a.pdh)+' / '+f(a.pdl)],['Range Á · EQ',f(a.asia_low)+' ↔ '+f(a.asia_high)+' · '+f(a.asia_eq)],['Range Á đã hoàn tất',a.asia_complete===true?'Có':a.asia_complete===false?'Chưa':'—'],['BSL Trap',range(a.bsl_trap)],['SSL Trap',range(a.ssl_trap)],['Reversal Pivot',f(a.reversal_pivot)],['Xác nhận đảo chiều',display(a.reversal_confirmed_level)],['Vùng tránh đuổi L/S',f(a.no_chase_high)+' / '+f(a.no_chase_low)],['Nguồn Pivot',text(a.reversal_source)],['Vị trí HTF',f(pos,'%')+' · '+text(a.htf_zone)],['Biên HTF',f(a.htf_low)+' ↔ '+f(a.htf_high)],['Ngày HTF có dữ liệu',f(a.htf_days_available,' ngày')]])+marks+fine(text(a.htf_basis,'Range chưa có xác nhận nguồn.')))
-  +panel(5,'Phân phối Monte Carlo · 72h',metrics([['Q10',f(d.mc_q10)],['Q50',f(d.mc_q50)],['Q90',f(d.mc_q90)],['Stress Q10',f(d.mc_stress_q10??d.stress_q10)],['Stress Q50',f(d.mc_stress_q50??d.stress_q50)],['Stress Q90',f(d.mc_stress_q90??d.stress_q90)]])+rows([['σ H1',f(d.sigma_1h,' đv giá')],['σ M15',f(d.sigma_m15,' đv giá')],['Drift H1',f(d.mu_1h,' đv giá',6)],['EV mô phỏng',f(d.ev_eff,'R')],['Stress EV LCB',f(d.stress_lcb,'R')],['R:R ròng',f(d.rr_net,'R')],['TP trước SL (mô phỏng)',f(d.p_win_pct,'%')]])+fine(qualifiedMC?'Các phân vị mô phỏng tại cuối chân trời. Không phải khoảng tin cậy của giá thực.':'Chưa có đủ phân vị từ engine; không nội suy hoặc thay bằng dữ liệu mẫu.'));
+  $('amd-data').innerHTML=panel(7,'Bản đồ AMD & Dealing Range',rows([['Pha AMD',text(a.amd_phase)],['Daily Open',pf(a.daily_open??d.day_open)],['PDH / PDL',pf(a.pdh)+' / '+pf(a.pdl)],['Range Á · EQ',pf(a.asia_low)+' ↔ '+pf(a.asia_high)+' · '+pf(a.asia_eq)],['Range Á đã hoàn tất',a.asia_complete===true?'Có':a.asia_complete===false?'Chưa':'—'],['BSL Trap',range(a.bsl_trap)],['SSL Trap',range(a.ssl_trap)],['Reversal Pivot',pf(a.reversal_pivot)],['Xác nhận đảo chiều',display(a.reversal_confirmed_level)],['Vùng tránh đuổi L/S',pf(a.no_chase_high)+' / '+pf(a.no_chase_low)],['Nguồn Pivot',text(a.reversal_source)],['Vị trí HTF',f(pos,'%')+' · '+text(a.htf_zone)],['Biên HTF',pf(a.htf_low)+' ↔ '+pf(a.htf_high)],['Ngày HTF có dữ liệu',f(a.htf_days_available,' ngày')]])+marks+fine(text(a.htf_basis,'Range chưa có xác nhận nguồn.')))
+  +panel(5,'Phân phối Monte Carlo · 72h',metrics([['Q10',pf(d.mc_q10)],['Q50',pf(d.mc_q50)],['Q90',pf(d.mc_q90)],['Stress Q10',pf(d.mc_stress_q10??d.stress_q10)],['Stress Q50',pf(d.mc_stress_q50??d.stress_q50)],['Stress Q90',pf(d.mc_stress_q90??d.stress_q90)]])+rows([['σ H1',f(d.sigma_1h,' đv giá')],['σ M15',f(d.sigma_m15,' đv giá')],['Drift H1',f(d.mu_1h,' đv giá',6)],['EV mô phỏng',f(d.ev_eff,'R')],['Stress EV LCB',f(d.stress_lcb,'R')],['R:R ròng',f(d.rr_net,'R')],['TP trước SL (mô phỏng)',f(d.p_win_pct,'%')]])+fine(qualifiedMC?'Các phân vị mô phỏng tại cuối chân trời. Không phải khoảng tin cậy của giá thực.':'Chưa có đủ phân vị từ engine; không nội suy hoặc thay bằng dữ liệu mẫu.'));
   const rawBins=Array.isArray(l.bins)?l.bins.filter(x=>num(x?.price)&&num(x?.intensity)).slice(0,24):[];
   const bins=rawBins.sort((a,b)=>b.price-a.price);
-  $('liq-data').innerHTML=panel(5,'Heatmap cấu trúc',bins.length?'<div class="heat">'+bins.map(b=>'<div class="bin" title="'+esc('Cường độ '+f(b.intensity)+' · TPO proxy '+f(b.tpo_count))+'"><span>'+esc(f(b.price))+'</span><i style="--w:'+100*clamp(b.intensity,0,1)+'%" aria-hidden="true"></i></div>').join('')+'</div>'+fine(text(l.source_type,'STRUCTURAL_OHLC_POOL')+' · Không phải L2 / order book.'):fine('Engine chưa cung cấp cấu hình 24 vùng thanh khoản.'))
-  +panel(7,'Profile, realized vol & thị trường quyền chọn',rows([['VPOC proxy / TPO proxy',f(l.vpoc)+' / '+f(l.tpo_poc)],['Volume',text(l.volume_status)],['Options Surface',text(v.options_surface_status,'Chưa có nguồn Options xác minh')],['GEX',text(d.gex_regime)],['Gamma Flip',f(d.gamma_flip)],['Call Wall / Put Wall',f(d.call_wall)+' / '+f(d.put_wall)],['SABR α / ρ / ν',f(v.sabr_alpha)+' / '+f(v.sabr_rho)+' / '+f(v.sabr_nu)],['Dupire Local Vol',f(v.dupire_local_vol_pct,'%')],['Realized σ 6h / 24h / 72h',f(v.rv_6h_pct??v.rv_6h_ann_pct,'%')+' / '+f(v.rv_24h_pct??v.rv_24h_ann_pct,'%')+' / '+f(v.rv_72h_pct??v.rv_72h_ann_pct,'%')],['Realized skew / excess κ',f(v.realized_skew)+' / '+f(v.excess_kurtosis)],['Term structure',text(v.term_structure)],['Đơn vị realized vol',text(v.realized_units??v.realized_source)]])+fine('Không suy ra Options IV, Gamma hoặc DOM từ OHLC.'));
+  $('liq-data').innerHTML=panel(5,'Heatmap cấu trúc',bins.length?'<div class="heat">'+bins.map(b=>'<div class="bin" title="'+esc('Cường độ '+f(b.intensity)+' · TPO proxy '+f(b.tpo_count))+'"><span>'+esc(pf(b.price))+'</span><i style="--w:'+100*clamp(b.intensity,0,1)+'%" aria-hidden="true"></i></div>').join('')+'</div>'+fine(text(l.source_type,'STRUCTURAL_OHLC_POOL')+' · Không phải L2 / order book.'):fine('Engine chưa cung cấp cấu hình 24 vùng thanh khoản.'))
+  +panel(7,'Profile, realized vol & thị trường quyền chọn',rows([['VPOC proxy / TPO proxy',pf(l.vpoc)+' / '+pf(l.tpo_poc)],['Volume',text(l.volume_status)],['Options Surface',text(v.options_surface_status,'Chưa có nguồn Options xác minh')],['GEX',text(d.gex_regime)],['Gamma Flip',pf(d.gamma_flip)],['Call Wall / Put Wall',pf(d.call_wall)+' / '+pf(d.put_wall)],['SABR α / ρ / ν',f(v.sabr_alpha)+' / '+f(v.sabr_rho)+' / '+f(v.sabr_nu)],['Dupire Local Vol',f(v.dupire_local_vol_pct,'%')],['Realized σ 6h / 24h / 72h',f(v.rv_6h_pct??v.rv_6h_ann_pct,'%')+' / '+f(v.rv_24h_pct??v.rv_24h_ann_pct,'%')+' / '+f(v.rv_72h_pct??v.rv_72h_ann_pct,'%')],['Realized skew / excess κ',f(v.realized_skew)+' / '+f(v.excess_kurtosis)],['Term structure',text(v.term_structure)],['Đơn vị realized vol',text(v.realized_units??v.realized_source)]])+fine('Không suy ra Options IV, Gamma hoặc DOM từ OHLC.'));
   const trajectory=c.trajectory_24??ctx.bars;
   points=Array.isArray(trajectory)?trajectory.slice(-24).map(t=>({x:t?.x_range_pct??t?.x,y:t?.y_kinetic??t?.y,z:t?.z_energy??t?.z,time:t?.closed_at,close:t?.close})).filter(t=>[t.x,t.y,t.z].every(num)):[];
   const cp=c.current??{};
-  $('candle-data').innerHTML='<h3>Nến tại snapshot</h3>'+rows([['Hình thái',text(c.current_archetype)],['Nến đóng',vn(cp.closed_at??closed)],['Giá đóng',f(cp.close)],['X · Range',f(cp.x_range_pct,'%')],['Y · Body impulse',f(cp.y_kinetic)],['Z · Energy',f(cp.z_energy,'×')],['Thân',f(cp.body_pct,'%')],['Râu trên / dưới',f(cp.upper_wick_pct,'%')+' / '+f(cp.lower_wick_pct,'%')],['Nguồn năng lượng',text(cp.energy_source)],['Tham chiếu trục X',text(c.x_reference)]])+fine(text(c.current_summary,'Chỉ mô tả hình thái; râu dài không tự xác nhận sweep.'));
+  $('candle-data').innerHTML='<h3>Nến tại snapshot</h3>'+rows([['Hình thái',text(c.current_archetype)],['Nến đóng',vn(cp.closed_at??closed)],['Giá đóng',pf(cp.close)],['X · Range',f(cp.x_range_pct,'%')],['Y · Body impulse',f(cp.y_kinetic)],['Z · Energy',f(cp.z_energy,'×')],['Thân',f(cp.body_pct,'%')],['Râu trên / dưới',f(cp.upper_wick_pct,'%')+' / '+f(cp.lower_wick_pct,'%')],['Nguồn năng lượng',text(cp.energy_source)],['Tham chiếu trục X',text(c.x_reference)]])+fine(text(c.current_summary,'Chỉ mô tả hình thái; râu dài không tự xác nhận sweep.'));
   const matrix=Array.isArray(d.rule_matrix)?d.rule_matrix.filter(row=>row&&typeof row==='object').slice(0,30):[];
   const history=Array.isArray(data?.history)?data.history.filter(h=>(h?.symbol??h?.asset)===selected()).slice(-15).reverse():[];
   const historyRows=history.map(h=>'<tr><td>'+esc(vn(h.closed_at??h.timestamp_vn??h.timestamp??h.updated_at))+'</td><td>'+tag(text(h.action_gate??h.gate))+'</td><td>'+esc(text(h.reason))+'</td></tr>').join('');
@@ -241,7 +243,7 @@ function draw(){
  coords.forEach((q,i)=>{if(i)svg.append(line(coords[i-1],q,'#7baed6',2));});
  coords.forEach((q,i)=>{
    const current=i===coords.length-1,p=points[i],point=svgNode('circle',{cx:q[0],cy:q[1],r:current?7:3.5,fill:current?'#f2c879':'#90b7f2',stroke:'#0b111b','stroke-width':1});
-   point.append(svgNode('title',{},vn(p.time)+' · Giá '+f(p.close)+' · X '+f(p.x)+' · Y '+f(p.y)+' · Z '+f(p.z)));
+   point.append(svgNode('title',{},vn(p.time)+' · Giá '+pf(p.close)+' · X '+f(p.x)+' · Y '+f(p.y)+' · Z '+f(p.z)));
    svg.append(point);
  });
 }

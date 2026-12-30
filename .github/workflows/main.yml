@@ -1,14 +1,20 @@
-name: ZEUS Quant XAUUSD Hourly Alert
+name: ZEUS Quant XAUUSD Manual Compatibility Wrapper
 on:
   workflow_dispatch:
     inputs:
       wait_exact_hour:
-        description: 'Legacy input retained for existing cron-job.org caller; scan immediately'
+        description: 'Legacy cron-job.org input retained; ignored unless run_scan is explicitly enabled'
         required: false
         default: 'false'
+      run_scan:
+        description: 'Explicit operator request: run the centralized radar now (default no action)'
+        type: boolean
+        required: false
+        default: false
 permissions:
   contents: read
 jobs:
   radar:
+    if: inputs.run_scan == true
     uses: ./.github/workflows/zeus_radar.yml
     secrets: inherit

@@ -1,4 +1,4 @@
-"""Twelve Data M30 candles and conditional v6.1 plan; no synthetic trajectory."""
+"""Source-disclosed BTC M30 candles and conditional v6.1 plan; no synthetic trajectory."""
 from pathlib import Path
 from zoneinfo import ZoneInfo
 import math
@@ -9,6 +9,7 @@ import matplotlib.dates as md
 from matplotlib.patches import Rectangle
 import pandas as pd
 from zeus_v61_reversal import m30
+from zeus_market_policy import OKX_BTC_SOURCE, OKX_BTC_BASIS
 
 VN=ZoneInfo("Asia/Ho_Chi_Minh")
 def plan_levels(d):
@@ -20,7 +21,7 @@ def plan_levels(d):
     def add(label,value,color):
         if isinstance(value,(float,int)) and not isinstance(value,bool) and math.isfinite(value) and value>0:
             levels.append((label,float(value),color))
-    if active.get("source_basis")=="TWELVE_DATA:BTC/USD" and active.get("state") in ("PENDING","ACTIVE","SWING_HOLD"):
+    if active.get("source_basis")==OKX_BTC_BASIS and d.get("source")==OKX_BTC_SOURCE and active.get("state") in ("PENDING","ACTIVE","SWING_HOLD"):
         for name,key,col in (("ENTRY","entry","#60a5fa"),("SL","sl","#f17680"),
                              ("TP1","tp1","#29b792"),("TP2","tp2","#29b792")):
             add(name,active.get(key),col)
@@ -78,9 +79,10 @@ def render_crypto_snapshot(f,d,path):
         if t in g.index:
             ax.annotate(event["kind"].replace("_"," "),(t,float(g.loc[t,"high"])),xytext=(0,8),textcoords="offset points",ha="center",color="#f1a86d",fontsize=7)
     vol.xaxis.set_major_formatter(md.DateFormatter("%d/%m %H:%M",tz=VN))
-    vol.set_ylabel("Reported volume",color="#94a3b8",fontsize=8)
-    fig.text(.075,.93,"ZEUS QUANT 6.1  •  BTC/USD SPOT  •  M30",color="#f1f5f9",fontsize=18,weight="bold")
-    fig.text(.075,.88,f"TWELVE DATA · provider OHLCV | đóng {g.index[-1]:%d/%m %H:%M} VN · research / {d.get('execution_gate','WAIT')}",color="#94a3b8",fontsize=10)
+    okx=d.get("source")==OKX_BTC_SOURCE and d.get("data_mode")=="LIVE_API"
+    vol.set_ylabel("Volume (contracts)" if okx else "Reported volume",color="#94a3b8",fontsize=8)
+    fig.text(.075,.93,"ZEUS QUANT 6.1  •  BTC-USDT-SWAP  •  M30" if okx else "ZEUS QUANT 6.1  •  BTC research  •  M30",color="#f1f5f9",fontsize=18,weight="bold")
+    fig.text(.075,.88,f"{OKX_BTC_SOURCE if okx else d.get('source','Unverified OHLCV fixture')} | đóng {g.index[-1]:%d/%m %H:%M} VN · research / {d.get('execution_gate','WAIT')}",color="#94a3b8",fontsize=10)
     def v(x):return f"{x:,.2f}" if isinstance(x,(int,float)) and math.isfinite(x) else "—"
     fig.text(.74,.74,"V6.1 | PLAN & WATCH",color="#e2e8f0",fontsize=10,weight="bold")
     fig.text(.74,.69,"M30: "+str(m.get("status","WAIT")).replace("_"," "),color="#f1b96a",fontsize=8)
@@ -92,13 +94,13 @@ def render_crypto_snapshot(f,d,path):
     for idx,(label,value,col) in enumerate(levels):
         fig.text(.74,.55-idx*.039,f"{label}  {v(value)}",color=col,fontsize=9)
     active=d.get("v6_active") or {}
-    tracked=active.get("source_basis")=="TWELVE_DATA:BTC/USD" and active.get("state") in ("PENDING","ACTIVE","SWING_HOLD")
+    tracked=active.get("source_basis")==OKX_BTC_BASIS and d.get("source")==OKX_BTC_SOURCE and active.get("state") in ("PENDING","ACTIVE","SWING_HOLD")
     fig.text(.74,.29,"SIMULATED TRACKER; not broker" if tracked else "Watch triggers, not limit orders",color="#94a3b8",fontsize=8)
     fig.text(.74,.25,"BSL/SSL: structural OHLC pools",color="#94a3b8",fontsize=8)
     fig.text(.74,.21,"OI: unavailable | no fake-volume proof",color="#94a3b8",fontsize=8)
     if not g.volume.notna().any():
         vol.text(.5,.5,"No reported volume",transform=vol.transAxes,ha="center",color="#94a3b8")
     fig.text(.74,.16,"Dashed = conditional price levels\nNo guaranteed direction or timing",color="#94a3b8",fontsize=8,linespacing=1.4)
-    fig.text(.075,.04,"Completed M30 pairs from Twelve Data M15 · dashed = conditional plan · no forecast path or order execution",color="#94a3b8",fontsize=8)
+    fig.text(.075,.04,"Completed M30 pairs from OKX M15 · dashed = conditional plan · no execution" if okx else "Completed M30 pairs from supplied M15 · dashed = conditional plan · no execution",color="#94a3b8",fontsize=8)
     path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
     fig.savefig(path,dpi=100,facecolor=fig.get_facecolor());plt.close(fig)

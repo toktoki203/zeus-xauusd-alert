@@ -8,7 +8,10 @@ ENDPOINT = "https://zeus-quant-terminal.tedros-mind-6467.chatgpt.site/api/ingest
 REPO = "toktoki203/zeus-xauusd-alert"
 MAX_BODY = 4 * 1024 * 1024
 MAX_PNG = 1_179_630
-SYMBOLS = ("XAUUSD", "BTCUSD", "USTEC")
+from zeus_market_policy import SYMBOLS
+# The deployed Site ingest v2 has a legacy 3-asset contract. Full expanded scan
+# remains in the run artifact and local dashboard, never mislabel extra assets.
+SITE_V2_SYMBOLS = ("XAUUSD", "BTCUSD", "USTEC")
 PNG_FIELDS = {"snapshot_image": "amd_latest", "distribution_image": "distribution", "profile_image": "profile"}
 
 class InvalidBundle(ValueError): pass
@@ -45,6 +48,14 @@ def build_body(docs, run_id, commit):
     assets = snapshot.get("assets")
     if snapshot.get("schema_version") != 2 or not isinstance(assets, dict) or not assets or set(assets) - set(SYMBOLS):
         raise InvalidBundle("unsupported snapshot")
+    # Keep the deployed ingest contract while expanded assets remain in full local/replay state.
+    # Never change or truncate the authoritative scanner output on disk.
+    assets = {symbol: asset for symbol, asset in assets.items() if symbol in SITE_V2_SYMBOLS}
+    if not assets:
+        raise InvalidBundle("no legacy Site assets")
+    snapshot = {k: snapshot[k] for k in ("schema_version", "engine_version", "updated_at", "amd_phase") if k in snapshot}
+    snapshot["assets"] = assets
+    history = [row for row in history if isinstance(row, dict) and row.get("symbol") in SITE_V2_SYMBOLS]
     images, cards = {}, {}
     for symbol, asset in assets.items():
         for field, kind in PNG_FIELDS.items():

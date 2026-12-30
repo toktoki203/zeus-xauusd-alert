@@ -1,4 +1,4 @@
-"""Read-only hourly status and BTC plan image; never changes trading state."""
+"""Legacy read-only report helpers; autonomous hourly delivery is disabled."""
 import datetime as dt
 import hashlib
 import hmac
@@ -9,6 +9,7 @@ import pathlib
 import time
 import urllib.request
 import uuid
+from zeus_market_policy import OKX_BTC_SOURCE, OKX_BTC_BASIS
 
 UTC = dt.timezone.utc
 VN = dt.timezone(dt.timedelta(hours=7))
@@ -107,13 +108,13 @@ def btc_lines(s, now):
     d = (s.get("assets") or {}).get("BTCUSD") or {}
     t = stamp(d.get("closed_at"))
     plan = d.get("v6_plan") or {}
-    title = "🔶 QUANT 6.1 · BTC/USD"
-    if (d.get("source") != "Twelve Data BTC/USD spot (không phải perp)"
-        or d.get("data_mode") != "ALTERNATE" or plan.get("version") != "6.1"
+    title = "🔶 QUANT 6.1 · BTC-USDT-SWAP"
+    if (d.get("source") != OKX_BTC_SOURCE
+        or d.get("data_mode") != "LIVE_API" or plan.get("version") != "6.1"
         or d.get("stale") is not False or not fresh(t, now, 45)
         or not fresh(stamp(s.get("updated_at")), now, 45)
         or not finite(d.get("price"))):
-        return [title+" · M15/M30 · Twelve Data spot", *five_fields("⚪ WAIT", "Không có nến mới hợp lệ; không dùng nguồn thay thế")]
+        return [title+" · M15/M30 · OKX perp", *five_fields("⚪ WAIT", "Không có nến mới hợp lệ; không dùng nguồn thay thế")]
     early = plan.get("early_reversal") or {}
     m15, m30 = early.get("M15"), early.get("M30")
     no_volume = not m15 or not m30 or "NO_VOLUME_OR_WARMUP" in (m15, m30)
@@ -126,7 +127,7 @@ def btc_lines(s, now):
                 "BUY (mô phỏng)" if status == "SIGNAL_BUY" else
                 "SELL (mô phỏng)" if status == "SIGNAL_SELL" else
                 "WATCH" if any(x in labels and x not in ("WAIT","NO_VOLUME_OR_WARMUP") for x in (m15,m30)) else "WAIT")
-    reasons = {"TWELVE_VOLUME_UNAVAILABLE":"Thiếu volume đủ điều kiện",
+    reasons = {"OKX_VOLUME_UNAVAILABLE":"Thiếu volume đủ điều kiện",
                "EARLY_TRAP_VETO_LONG":"Cảnh báo bẫy tăng: chặn Long",
                "WAIT_MSS_FVG":"Chờ MSS/FVG xác nhận",
                "BTC_RESEARCH_COST_EV_GATE":"Chưa đạt kiểm định R:R / chi phí / EV"}
@@ -138,13 +139,13 @@ def btc_lines(s, now):
     active = d.get("v6_active") or {}
     fields={}
     # A current-feed tracker (not a fresh signal) can still be reported distinctly.
-    if active.get("source_basis") == "TWELVE_DATA:BTC/USD" and active.get("state") in ("PENDING","ACTIVE","SWING_HOLD"):
+    if active.get("source_basis") == OKX_BTC_BASIS and active.get("state") in ("PENDING","ACTIVE","SWING_HOLD"):
         values = [active.get(k) for k in ("entry","sl","tp1")]
         if all(finite(x) for x in values) and active.get("side") in ("BUY","SELL"):
             tracked={"PENDING":"CHỜ GIÁ VỀ ENTRY","ACTIVE":"ĐÃ CHẠM ENTRY","SWING_HOLD":"THEO DÕI SWING"}[active["state"]]
             research+=f" · {active['side']} {tracked} (mô phỏng)"
             fields={k:active.get(k) for k in ("entry","sl","tp1","tp2")}
-    return [f"{title} · M15 {at(t)}/ảnh M30 · Twelve Data spot",
+    return [f"{title} · M15 {at(t)}/ảnh M30 · OKX perp",
             *five_fields(research+" · thực thi WAIT",reason+" · không phải lệnh broker",**fields)]
 
 
@@ -152,7 +153,7 @@ def build_report(i,s,now):
     il,it = ict_lines(i,now)
     ql,qt = quant_lines(s,now)
     times = "cùng nến M15" if it and qt and it==qt else "mốc nến có thể khác nhau"
-    return "\n".join([f"📊 ZEUS | {now.astimezone(VN):%d/%m %H:%M} VN · Twelve Data (không phải OANDA) · {times}", "", *il, "", *ql, "", *btc_lines(s,now)])
+    return "\n".join([f"📊 ZEUS | {now.astimezone(VN):%d/%m %H:%M} VN · nghiên cứu đa nguồn · {times}", "", *il, "", *ql, "", *btc_lines(s,now)])
 
 
 def telegram_call(token, method, body):
@@ -162,10 +163,10 @@ def telegram_call(token, method, body):
     return response["result"]
 
 def btc_photo(s, now, docs=pathlib.Path("docs")):
-    """Only use this run's successfully rendered M30 Twelve Data snapshot."""
+    """Only use this run's successfully rendered OKX M30 perpetual snapshot."""
     d = (s.get("assets") or {}).get("BTCUSD") or {}
-    if (d.get("source") != "Twelve Data BTC/USD spot (không phải perp)"
-        or d.get("data_mode") != "ALTERNATE" or d.get("stale") is not False
+    if (d.get("source") != OKX_BTC_SOURCE
+        or d.get("data_mode") != "LIVE_API" or d.get("stale") is not False
         or not fresh(stamp(d.get("closed_at")), now, 45)
         or not fresh(stamp(s.get("updated_at")), now, 45)
         or (d.get("v6_plan") or {}).get("version") != "6.1"
@@ -209,16 +210,16 @@ def deliver_hourly(token, chat, bot, report, image):
         response = telegram_photo(token,chat,image,report)
         message_id = checked_id(response,chat,bot)
         print("ZEUS_HOURLY_ACK message_id="+str(message_id))
-        print("ZEUS_V61_HOURLY_SECTION_ACK BTC/USD")
+        print("ZEUS_V61_HOURLY_SECTION_ACK BTC-USDT-SWAP")
         print("ZEUS_V61_HOURLY_PHOTO_ACK message_id="+str(message_id))
         return
     response = telegram_call(token,"sendMessage",{"chat_id":chat,"text":report})
     message_id = checked_id(response,chat,bot)
     print("ZEUS_HOURLY_ACK message_id="+str(message_id))
-    print("ZEUS_V61_HOURLY_SECTION_ACK BTC/USD")
+    print("ZEUS_V61_HOURLY_SECTION_ACK BTC-USDT-SWAP")
     if image is not None:
         response = telegram_photo(token,chat,image,
-                                  "📈 QUANT 6.1 · BTC/USD M30 · Plan điều kiện | Twelve Data spot · nghiên cứu",
+                                  "📈 QUANT 6.1 · BTC-USDT-SWAP M30 · Plan điều kiện | OKX perp · nghiên cứu",
                                   reply_id=message_id)
         photo_id = checked_id(response,chat,bot)
         print("ZEUS_V61_HOURLY_PHOTO_ACK message_id="+str(photo_id))
@@ -226,39 +227,11 @@ def deliver_hourly(token, chat, bot, report, image):
         print("ZEUS_V61_HOURLY_PHOTO_SKIPPED no fresh verified snapshot")
 
 def main():
-    now=dt.datetime.now(UTC)
-    token=os.environ.get("TELEGRAM_BOT_TOKEN","")
-    chat=os.environ.get("TELEGRAM_CHAT_ID","")
-    endpoint=os.environ.get("ICT_ENDPOINT","")
-    if not token or not chat.isdigit() or not endpoint.startswith("https://script.google.com/macros/s/"):
-        raise SystemExit("Missing private configuration; no send")
-    try:
-        bot=telegram_call(token,"getMe",{})
-        recipient=telegram_call(token,"getChat",{"chat_id":chat})
-        if (bot.get("username","").lower()!="zeus_zc_quant_bot" or recipient.get("type")!="private"
-            or str(recipient.get("id"))!=chat or str(recipient.get("username","")).lower()!="mrdonalday"):
-            raise ValueError("verified private route required")
-    except Exception:
-        raise SystemExit("Private route failed; no send")
-    try:
-        i=ict_load(endpoint, token)
-        print("ICT snapshot: authenticated")
-    except Exception:
-        i={}
-        print("ICT snapshot: unavailable")
-    try:
-        s=quant_load()
-        print("Quant snapshot: artifact loaded")
-    except Exception:
-        s={}
-        print("Quant snapshot: unavailable")
-    # Refresh clock after network reads for accurate age checks.
-    now=dt.datetime.now(UTC)
-    report=build_report(i,s,now)
-    try:
-        deliver_hourly(token,chat,bot,report,btc_photo(s,now))
-    except Exception:
-        raise SystemExit("Hourly delivery unconfirmed; do not blindly resend")
+    """Legacy CLI stays callable but is deliberately non-sending.
+    Autonomous status is centralized in zeus_notify.make_plan; retain report
+    builders for local/mocked compatibility, never contact ICT or Telegram.
+    """
+    print("ZEUS_HOURLY_DISABLED — use consolidated zeus_notify briefing")
 
 if __name__ == "__main__":
     main()

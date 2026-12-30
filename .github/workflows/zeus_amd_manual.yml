@@ -24,7 +24,7 @@ jobs:
         env:
           TWELVE_DATA_API_KEY: ${{ secrets.TWELVE_DATA_API_KEY || secrets.TWELVEDATA_API_KEY }}
           ZEUS_ENABLE_PROXY: '0'
-        run: python zeus_quant_engine.py --once > /dev/null
+        run: python zeus_quant_engine.py --once --symbols XAUUSD --no-track > /dev/null
       - name: Send one requested XAUUSD AMD image to the existing bot
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
