@@ -338,7 +338,7 @@ def attach_v6_plan(
                             "sl":cand.get("sl"), "tp1":cand.get("tp1"), "tp2":cand.get("tp2"),
                             "source_basis":cand.get("source_basis"), "source":d.get("source"),
                             "event_setup":{k:cand.get(k) for k in
-                                           ("id","symbol","label","side","zone_tag","regime","entry","sl","tp1","tp2","source_basis","state")},
+                                           ("id","symbol","label","side","zone_tag","regime","entry","sl","tp1","tp2","source_basis","state","entry_zone","mc_fill_pct")},
                             "text": (
                                 f"🎯 <b>NEW SETUP {sym} {cand['side']}</b> ({cand['zone_tag']}) • "
                                 f"Entry <code>{cand['entry']:,.2f}</code> | SL* <code>{cand['sl']:,.2f}</code> | "
@@ -570,7 +570,23 @@ def _transition_only(snap, previous, now, output, reserve):
             trend=f"{icon} {side} · {allowed[kind]} (mô phỏng) · thực thi WAIT"
             reason=" · ".join(x for x in (_one_line(exact.get("zone_tag"),""),_reason_label(exact.get("regime"),regime=True)) if x)
             reason=(reason+" · "+("mới từ nến đã đóng" if kind=="NEW_SETUP" else "chuyển trạng thái nến đã đóng")+" · không xác nhận khớp broker")
-            body=_five_lines(trend,entry=exact.get("entry"),sl=exact.get("sl"),tp1=exact.get("tp1"),tp2=exact.get("tp2"),reason=reason)
+            if kind=="NEW_SETUP":
+                from zeus_plan_view import zone_text,mc_fill_text,number
+                if number(exact.get("entry")):
+                    zone=zone_text(exact); filling=mc_fill_text(exact)
+                else:zone=filling=None
+                # This is the actual immutable event (not a later active order).
+                reason=" · ".join((reason,"hủy nếu chạm SL trước Entry"))
+                a=d.get("amd_plan") or {}; inv=a.get("invalidation_h1")
+                if ev_closed==closed and number(inv) and ((side=="SELL" and a.get("bias")=="BEARISH_CONTEXT") or (side=="BUY" and a.get("bias")=="BULLISH_CONTEXT")):
+                    reason+=f"; bias gãy nếu H1 đóng {'>' if side=='SELL' else '<'} {_px(inv)}"
+                body=_five_lines(trend,entry=exact.get("entry"),sl=exact.get("sl"),tp1=exact.get("tp1"),tp2=exact.get("tp2"),reason=reason)
+                lines=body.splitlines()
+                if zone:lines[1]+=f" (vùng {zone})"
+                if filling:lines[1]+=" · "+filling
+                body="\n".join(lines)
+            else:
+                body=_five_lines(trend,entry=exact.get("entry"),sl=exact.get("sl"),tp1=exact.get("tp1"),tp2=exact.get("tp2"),reason=reason)
             stamp=ev_closed.tz_convert(VN).strftime("%d/%m/%Y %H:%M")
             header=f"🔔 ZEUS v{v6.get('version','6.0')} · {display_symbol(sym)} · M15 · {stamp} GMT+7 · {_source(sym,d)}"
             # A transport image may reflect the latest decision, not necessarily

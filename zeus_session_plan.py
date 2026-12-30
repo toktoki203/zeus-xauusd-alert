@@ -186,10 +186,10 @@ def draw_session_card(d,f,outfile):
         v6=d.get("v6_plan") if isinstance(d.get("v6_plan"),dict) else None
         v6a=d.get("v6_active") if isinstance(d.get("v6_active"),dict) else None
         s_v6=v6.get("setup") if (v6 and v6.get("status") in ("SIGNAL_BUY","SIGNAL_SELL") and isinstance(v6.get("setup"),dict)) else None
-        from zeus_plan_view import view_plan,chart_lines
+        from zeus_plan_view import view_plan,chart_lines,zone_text,mc_fill_text,order_style
         view=view_plan('XAUUSD',d)
         ov=view['ticket']
-        v6a=ov if ov and ov.get('state') in ('PENDING','ACTIVE','SWING_HOLD') else None
+        v6a=ov if ov and view['tracked'] else None
         s_v6=ov if ov and not v6a else None
         if v6a:
             badge='SWING · MÔ PHỎNG' if v6a.get('state')=='SWING_HOLD' else f"{v6a.get('side','')} · {'CHỜ ENTRY' if v6a.get('state')=='PENDING' else 'CHẠM ENTRY'}"
@@ -321,8 +321,12 @@ def draw_session_card(d,f,outfile):
               "Không DCA, giữ duy nhất 1 mốc SL* tham chiếu.",
               "Quản lý mô phỏng: TP1 40%→BE, TP2 Swing / Bounce."]
         if ov and all(ov.get(k) is not None for k in ('entry','sl','tp1','tp2')):
-            st_lbl=ov.get('state','SETUP')
-            eu_lines[0]=f"Mô phỏng {ov['side']} [{st_lbl}] · Entry {_fmt(ov['entry'])} ({ov.get('zone_tag','EMA')})"
+            st_lbl=ov.get('state','SETUP') if view['tracked'] else 'ỨNG VIÊN'
+            z=zone_text(ov)
+            eu_lines[0]=f"{ov['side']} {order_style(ov)} [{st_lbl}] · Entry {_fmt(ov['entry'])}"+(f" · vùng {z}" if z else '')
+            fill=mc_fill_text(ov) if st_lbl in ('ỨNG VIÊN','PENDING') else None
+            if fill:eu_lines[2]=fill
+            if st_lbl in ('ỨNG VIÊN','PENDING'):eu_lines[3]='Hủy nếu chạm SL trước Entry; chưa khớp broker.'
             eu_lines[1]=f"SL* {_fmt(ov['sl'])} · R:R tới TP2 1:{ov.get('rr_net',0):.2f}"
             us_lines[0]=f"TP1 {_fmt(ov['tp1'])} (chốt 40% → dời SL về BE+0.1R)"
             us_lines[1]=f"TP2 {_fmt(ov['tp2'])} (Cổng Swing Hold ER≥0.38 hoặc Bounce thoát)"
@@ -335,7 +339,7 @@ def draw_session_card(d,f,outfile):
         box(.515,.18,.43,.17,f"04 / MỸ · New York {int(ny):02d}:00 – 24:00",us_lines,teal)
         sum_txt=a.get('plan_summary','WAIT')
         if ov:
-            sum_txt=f"M15 · {ov['side']} [{ov.get('state','SIGNAL')}] · Các mức trên biểu đồ là tham chiếu mô phỏng, không phải lệnh broker."
+            sum_txt=f"M15 · {ov['side']} [{ov.get('state','SIGNAL') if view['tracked'] else 'ỨNG VIÊN'}] · Các mức trên biểu đồ là tham chiếu mô phỏng, không phải lệnh broker."
         ft(.055,.13,'KỊCH BẢN NGHIÊN CỨU    /    '+sum_txt,fontsize=11,weight='bold',color=ink)
         ft(.055,.091,'Đối chiếu Âu  ·  '+_count_text(p['eu_counts'])+'     |     Mỹ sau Âu trong biên  ·  '+_count_text(p['us_counts']['INSIDE']),fontsize=10,color=mut)
         foot_note=('Mô hình v6.0 · WKB heuristic, không phải xác suất tránh SL. Không xác nhận khớp broker; dữ liệu Twelve Data.'
