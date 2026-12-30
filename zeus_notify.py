@@ -36,7 +36,9 @@ def manual_plan_caption(sym,d,now):
     """Short, exact source-locked plan for the existing on-demand AMD route."""
     from zeus_plan_view import view_plan,px
     p=view_plan(sym,d)
-    title=f"ZEUS · {display_symbol(sym)} · AMD PLAN · M15 · {d.get('timestamp_vn','—')} VN"
+    version=(d.get("v6_plan") or {}).get("version") or ("6.1" if sym=="BTCUSD" else "6.0")
+    frame=d.get("snapshot_timeframe") or "M15"
+    title=f"ZEUS v{version} · {display_symbol(sym)} · AMD PLAN · M15"+(f"/ảnh {frame}" if frame!="M15" else "")+f" · {d.get('timestamp_vn','—')} VN"
     title+=" | "+source_label(sym)+(" (không phải OANDA)" if sym=="XAUUSD" else "")
     if not age_ok(d,now) or p["kind"]=="UNAVAILABLE":
         return title+"\nWAIT · Nguồn thiếu/cũ; không có plan."
@@ -252,6 +254,32 @@ def make_plan(snap,previous,now,bootstrap=False,allow_daily=True):
             output.append({"key":key,"caption":body,"image":None})
     return output,reserve
 
+def append_requested_snapshots(snap, now, output, reserve, request, event):
+    """Existing private Radar route, explicitly requested once per fresh symbol/bar.
+    No additional data fetch, order, scheduler or publisher. Automatic runs ignore input.
+    """
+    requested={"XAUUSD":("XAUUSD",),"BTCUSD":("BTCUSD",),"core":("XAUUSD","BTCUSD")}.get(request,())
+    if event!="workflow_dispatch" or not requested:return output,reserve
+    result=list(output); reservations=dict(reserve)
+    for sym in requested:
+        if is_crypto_only(now) and sym!="BTCUSD":continue
+        d=(snap.get("assets") or {}).get(sym) or {}
+        if not source_ok(sym,d) or not age_ok(d,now):
+            print("ZEUS_REQUEST_SNAPSHOT_SKIPPED",sym,"NO_FRESH_SOURCE")
+            continue
+        image=f"snapshots/{sym}_amd_latest.png"
+        if d.get("snapshot_image")!=image:
+            print("ZEUS_REQUEST_SNAPSHOT_SKIPPED",sym,"NO_CURRENT_IMAGE")
+            continue
+        # Do not send a duplicate picture if this run already has the session brief.
+        key=f"REQUESTED_PLAN_V1:{sym}:{d['closed_at']}"
+        if key in reservations or any(item.get("image")==image for item in result):
+            print("ZEUS_REQUEST_SNAPSHOT_SKIPPED",sym,"ALREADY_RESERVED_OR_BRIEF")
+            continue
+        reservations[key]=now.isoformat()
+        result.append(dict(key=key,caption=manual_plan_caption(sym,d,now),image=image,require_image=True))
+    return result,reservations
+
 def send_plan(msgs,token,chat):
     from zeus_v6_tactical import telegram_plain
     confirmed=0
@@ -294,6 +322,7 @@ def main():
         except (KeyError,TypeError,ValueError):raise SystemExit("Missing/stale scan snapshot; not sent.")
         event=os.getenv("GITHUB_EVENT_NAME")
         msgs,res=make_plan(snap,read_json(DELIVERY,{}),now,allow_daily=event in (None,"schedule","workflow_dispatch"))
+        msgs,res=append_requested_snapshots(snap,now,msgs,res,os.getenv("ZEUS_MANUAL_SNAPSHOT","none"),event)
         atomic(DELIVERY,res);atomic(PLAN,msgs);print("Planned",len(msgs));return
     msgs=read_json(PLAN,[]);PLAN.unlink(missing_ok=True);send_plan(msgs,token,chat)
 

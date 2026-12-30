@@ -17,6 +17,11 @@ on:
         type: choice
         options: [all, ready, btc_only, btc_oil]
         default: all
+      snapshot_request:
+        description: 'Explicit one-time private AMD snapshots from the normal Radar scan, no new feeds or schedule'
+        type: choice
+        options: [none, core, XAUUSD, BTCUSD]
+        default: none
   workflow_call:
     secrets:
       TELEGRAM_BOT_TOKEN:
@@ -253,6 +258,7 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.QUANT_PRIVATE_TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.QUANT_PRIVATE_TELEGRAM_CHAT_ID }}
+          ZEUS_MANUAL_SNAPSHOT: ${{ github.event_name == 'workflow_dispatch' && inputs.snapshot_request || 'none' }}
         run: |
           python zeus_notify.py plan
           python - <<'PY' >> "$GITHUB_OUTPUT"
