@@ -87,7 +87,7 @@ class AMDTests(unittest.TestCase):
         s={"assets":{"XAUUSD":{"action_gate":"WAIT","reason":"fixture"}}}
         a,r=make_plan(s,{},t)
         self.assertEqual(len(a),1)
-        self.assertIn("ĐỨNG NGOÀI",a[0]["caption"])
+        self.assertIn("Nguồn sai/thiếu",a[0]["caption"])
         self.assertEqual(make_plan(s,r,t)[0],[])
 
 class ExecutionMathTests(unittest.TestCase):
@@ -160,19 +160,18 @@ class TelegramMigrationTests(unittest.TestCase):
         t=pd.Timestamp("2026-12-23T05:30Z").to_pydatetime()
         s={"assets":{"XAUUSD":{"action_gate":"WAIT","source":"Twelve Data XAU/USD","data_mode":"ALTERNATE","stale":False,"closed_at":"2026-12-23T05:30Z","snapshot_image":"snapshots/XAUUSD_amd_latest.png"},"BTCUSD":{"action_gate":"PRE_EXPANSION","source":"spot","data_mode":"ALTERNATE","stale":False,"closed_at":"2026-12-23T05:30Z"}}}
         a,r=make_plan(s,{},t,True)
-        self.assertEqual(len(a),1);self.assertEqual(a[0]["image"],"snapshots/XAUUSD_amd_latest.png")
-        self.assertIn("không phải tín hiệu",a[0]["caption"])
+        self.assertEqual(a,[])  # No autonomous bootstrap/WAIT spam.
         self.assertEqual(make_plan(s,r,t,True)[0],[])
     def test_live_pre_expansion_cooldown_and_no_pass(self):
         from zeus_notify import make_plan
         t=pd.Timestamp("2026-12-23T05:30Z").to_pydatetime()
         d=dict(action_gate="PRE_EXPANSION",data_mode="LIVE_API",stale=False,closed_at=t.isoformat())
         s={"assets":{"BTCUSD":d}}
-        a,r=make_plan(s,{},t);self.assertEqual(len(a),1)
+        a,r=make_plan(s,{},t);self.assertEqual(a,[])  # PRE_EXPANSION is a watch, not an event.
         later=t+timedelta(minutes=30);d["closed_at"]=later.isoformat()
         self.assertEqual(make_plan(s,r,later)[0],[])
         later=t+timedelta(hours=1);d["closed_at"]=later.isoformat()
-        self.assertEqual(len(make_plan(s,r,later)[0]),1)
+        self.assertEqual(make_plan(s,r,later)[0],[])
         d["action_gate"]="PASS_LONG";self.assertEqual(make_plan(s,r,later)[0],[])
     def test_mock_api_confirmation(self):
         from zeus_notify import send_plan
@@ -212,7 +211,7 @@ class SessionDeliveryTests(unittest.TestCase):
         s={"assets":{"BTCUSD":d}}
         a,r=make_plan(s,{},t,True)
         self.assertEqual(len(a),1)
-        self.assertIn('New York',a[0]['caption'])
+        self.assertIn('Đầu phiên Mỹ',a[0]['caption'])
         self.assertEqual(make_plan(s,r,t+timedelta(minutes=10))[0],[])
 
 class DailyAMDDeliveryTests(unittest.TestCase):
@@ -226,9 +225,11 @@ class DailyAMDDeliveryTests(unittest.TestCase):
         from zeus_notify import make_plan
         t=pd.Timestamp("2026-12-23T01:00Z").to_pydatetime()
         d=self.gold(t); snap={"assets":{"XAUUSD":d}}
+        self.assertEqual(make_plan(snap,{},t)[0],[])  # Daily AMD is on-demand only.
+        t=t.replace(hour=7,minute=30);d["closed_at"]=t.isoformat()
         a,r=make_plan(snap,{},t)
-        self.assertEqual(len(a),1);self.assertTrue(a[0]["require_image"])
-        self.assertIn("AMD NGÀY",a[0]["caption"]);self.assertIn("tạm tính",a[0]["caption"])
+        self.assertEqual(len(a),1);self.assertEqual(a[0]["image"],"snapshots/XAUUSD_amd_latest.png")
+        self.assertIn("Đầu phiên Âu",a[0]["caption"])
         self.assertIn("không phải OANDA",a[0]["caption"])
         later=t+timedelta(minutes=30);d["closed_at"]=later.isoformat()
         self.assertEqual(make_plan(snap,r,later)[0],[])
@@ -246,11 +247,11 @@ class DailyAMDDeliveryTests(unittest.TestCase):
         t=pd.Timestamp("2026-12-23T07:30Z").to_pydatetime()
         d=self.gold(t);snap={"assets":{"XAUUSD":d}}
         a,r=make_plan(snap,{},t)
-        self.assertEqual(len(a),1);self.assertIn("London",a[0]["caption"])
-        self.assertIn("AMD NGÀY",a[0]["caption"]);self.assertIn("DAILY_AMD:2026-12-23:XAUUSD",r)
+        self.assertEqual(len(a),1);self.assertIn("Đầu phiên Âu",a[0]["caption"])
+        self.assertNotIn("AMD NGÀY",a[0]["caption"]);self.assertIn("BRIEF_V2:2026-12-23:1430",r)
         later=pd.Timestamp("2026-12-23T12:30Z").to_pydatetime();d["closed_at"]=later.isoformat()
         b,_=make_plan(snap,r,later)
-        self.assertEqual(len(b),1);self.assertIn("New York",b[0]["caption"])
+        self.assertEqual(len(b),1);self.assertIn("Đầu phiên Mỹ",b[0]["caption"])
         self.assertNotIn("AMD NGÀY",b[0]["caption"])
     def test_missing_required_png_does_not_fallback_to_text(self):
         from zeus_notify import send_plan

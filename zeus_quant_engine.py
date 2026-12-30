@@ -1,6 +1,6 @@
 """Read-only ZEUS research. Never signs in, sends alerts, or places orders."""
 import argparse, json, math, os, tempfile, threading
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from urllib.parse import urlencode
 from urllib.request import urlopen
@@ -16,12 +16,17 @@ OUT = Path(os.getenv("ZEUS_OUTPUT_DIR", ROOT / "docs"))
 STATE_FILE = OUT / "zeus_radar_state.json"
 GAMMA_FILE = DATA / "gamma_levels.json"
 AUDIT = OUT / "signal_history.jsonl"
-SYMBOLS = ("XAUUSD","BTCUSD","USTEC")
+from zeus_market_policy import (CORE_SYMBOLS, FOREX_SYMBOLS, SYMBOLS, TD, BITGET_BTC_SOURCE,
+                                BITGET_BTC_BASIS, BITGET_BTC_INSTRUMENT, source_label, source_basis, market_status,
+                                fallback_status, canonical_symbol, display_symbol, _tracker_active,
+                                final_close, research_bar_allowed)
+from zeus_td_budget import check_td_budget, TDQuotaBlocked
+# Legacy constants are kept as explicit non-current source identifiers only,
+# not selectable feeds. Existing Twelve Data spot setups must never be
+# evaluated with the Bitget perpetual price/volume sequence.
 TD_BTC_SOURCE = "Twelve Data BTC/USD spot (không phải perp)"
 TD_BTC_BASIS = "TWELVE_DATA:BTC/USD"
-SOURCES = {"XAUUSD":"CSV người dùng · OANDA:XAUUSD (chưa đối chiếu độc lập)",
-           "BTCUSD":TD_BTC_SOURCE,
-           "USTEC":"CSV người dùng · USTEC (chưa đối chiếu độc lập)"}
+SOURCES = {sym:source_label(sym) for sym in SYMBOLS}
 _LOCK = threading.Lock()
 _FILE = threading.RLock()
 
@@ -118,7 +123,8 @@ def load_csv(raw, symbol=None):
     if any(c not in f for c in cols): raise ValueError("CSV cần timestamp,open,high,low,close.")
     # Metadata is declarative, never independent source verification.
     if symbol=="BTCUSD":
-        for col, expected in (("instrument","BTC-USDT-SWAP"), ("price_basis","TRADES"), ("venue","OKX")):
+        new_venue = "venue" in f and f["venue"].astype(str).str.strip().str.upper().eq("BITGET").all()
+        for col, expected in (("instrument","BTCUSDT" if new_venue else "BTC-USDT-SWAP"), ("price_basis","TRADES"), ("venue","BITGET" if new_venue else "OKX")):
             if col in f and not f[col].astype(str).str.strip().str.upper().eq(expected).all():
                 raise ValueError(f"CSV BTC: {col} phải là {expected}.")
     opens = False
@@ -158,28 +164,80 @@ def validate(f):
         raise ValueError("OHLC không hợp lệ hoặc nến không căn theo M15.")
     return f.tail(4000)
 
+# Retired historical diagnostic adapter. No automated/manual scanner or
+# preflight invokes OKX. Kept temporarily for provenance migration regression.
 def _okx_page(path, **params):
+    from urllib.error import HTTPError, URLError
+    from zeus_feed_errors import FeedFailure, provider_failure
+    stage="LATEST" if path=="candles" else "HISTORY"
     url="https://www.okx.com/api/v5/market/"+path+"?"+urlencode(dict(instId="BTC-USDT-SWAP",bar="15m",**params))
-    with urlopen(url,timeout=9) as res:
-        doc=json.load(res)
-    if doc.get("code")!="0" or not doc.get("data"): raise ValueError("OKX không trả nến.")
+    try:
+        with urlopen(url,timeout=9) as res:
+            doc=json.load(res)
+    except HTTPError as error:
+        # Read a bounded error response only to recover a documented numeric
+        # code; never emit its body, message, headers, URL or exception text.
+        code=None
+        try:
+            body=json.loads(error.read(65536))
+            if isinstance(body,dict): code=body.get("code")
+        except Exception:
+            pass
+        raise provider_failure("OKX",stage=stage,code=code,http_status=error.code) from None
+    except (TimeoutError,):
+        raise FeedFailure("NETWORK_TIMEOUT",stage=stage) from None
+    except URLError as error:
+        reason="NETWORK_TIMEOUT" if isinstance(error.reason,TimeoutError) else "NETWORK_UNREACHABLE"
+        raise FeedFailure(reason,stage=stage) from None
+    except OSError:
+        raise FeedFailure("NETWORK_UNREACHABLE",stage=stage) from None
+    except (ValueError,TypeError):
+        raise FeedFailure("RESPONSE_INVALID",stage=stage) from None
+    if not isinstance(doc,dict):
+        raise FeedFailure("RESPONSE_INVALID",stage=stage)
+    if str(doc.get("code"))!="0":
+        raise provider_failure("OKX",stage=stage,code=doc.get("code"))
+    if not isinstance(doc.get("data"),list):
+        raise FeedFailure("RESPONSE_INVALID",stage=stage)
     return doc["data"]
 
-def get_okx():
-    raw=_okx_page("candles",limit=300)
-    for i in range(10):
-        last=min(int(r[0]) for r in raw)
-        page=_okx_page("history-candles",limit=100,after=last)
-        new=[r for r in page if int(r[0])<last]
-        if not new: break
-        raw.extend(new)
-    rows={int(r[0])+900000:r[1:6] for r in raw if len(r)>8 and r[8]=="1"}
-    f=pd.DataFrame.from_dict(rows,orient="index",columns=["open","high","low","close","volume"])
-    f.index=pd.to_datetime(f.index,unit="ms",utc=True)
-    f=validate(f)
+def get_okx(t=None):
+    from zeus_feed_errors import FeedFailure
+    t=t or now()
+    try:
+        raw=_okx_page("candles",limit=300)
+        if not raw: raise FeedFailure("INSUFFICIENT_HISTORY",stage="LATEST")
+        for i in range(10):
+            last=min(int(r[0]) for r in raw)
+            page=_okx_page("history-candles",limit=100,after=last)
+            new=[r for r in page if int(r[0])<last]
+            if not new: break
+            raw.extend(new)
+        # Confirm flag belongs to this exact trade-candle endpoint. Exclude
+        # future or malformed timestamps; no mark price or synthetic volume.
+        deadline=int(pd.Timestamp(t).timestamp()*1000)
+        rows={int(r[0])+900000:r[1:6] for r in raw if len(r)>8 and str(r[8])=="1"
+              and int(r[0])+900000<=deadline}
+        if len(rows)<325: raise FeedFailure("INSUFFICIENT_HISTORY",stage="VALIDATION")
+        f=pd.DataFrame.from_dict(rows,orient="index",columns=["open","high","low","close","volume"])
+        f.index=pd.to_datetime(f.index,unit="ms",utc=True)
+        f=validate(f)
+    except FeedFailure:
+        raise
+    except (ValueError,TypeError,IndexError,KeyError,OverflowError):
+        raise FeedFailure("INVALID_CANDLES",stage="VALIDATION") from None
+    if "volume" not in f or not f.volume.notna().all():
+        raise FeedFailure("INVALID_CONTRACT_VOLUME",stage="VALIDATION")
     if (np.diff(f.index.asi8)!=900*10**9).any():
-        raise ValueError("Chuỗi M15 OKX có khoảng trống.")
+        raise FeedFailure("CANDLE_GAPS",stage="VALIDATION")
     return f
+
+def get_bitget(t=None):
+    from zeus_bitget import candles, attach_oi
+    t=t or now()
+    f=candles(t)
+    return attach_oi(f,t)
+
 
 def aggregate(f,n,anchor_h=0):
     # Complete H1/H4 only; bucket labels represent close, never the opening time.
@@ -188,7 +246,11 @@ def aggregate(f,n,anchor_h=0):
     shifted.index=shifted.index-delta
     groups=shifted.resample(f"{n}h",closed="right",label="right")
     out=groups.agg(dict(open="first",high="max",low="min",close="last"))
-    out=out.loc[groups.size()==n*4].dropna()
+    # Preserve real volume only when every constituent M15 volume is
+    # available; never fill/approximate a missing input with zero.
+    if "volume" in shifted:
+        out["volume"]=groups["volume"].sum(min_count=n*4)
+    out=out.loc[groups.size()==n*4].dropna(subset=["open","high","low","close"])
     out.index=out.index+delta
     return out
 
@@ -351,28 +413,106 @@ def execution_gate(d):
     # Gate is testable but scan does not pass fabricated values into it.
     return "PASS_"+d["side"] if all(gate_checks(d).values()) else "WAIT"
 
-TD={"XAUUSD":"XAU/USD","BTCUSD":"BTC/USD","USTEC":"NDX"}
+# Historical proxy adapter kept only for direct research compatibility;
+# the autonomous/explicit scan path never calls it.
 PROXY={"XAUUSD":"GC=F","BTCUSD":"BTC-USD","USTEC":"^NDX"}
 
 def get_twelve(sym,t):
     import requests
+    from zeus_feed_errors import FeedFailure, provider_failure
+    if sym not in TD: raise FeedFailure("SYMBOL_NOT_ALLOWED",stage="SERIES")
     key=os.getenv("TWELVE_DATA_API_KEY") or os.getenv("TWELVEDATA_API_KEY")
-    if not key: raise ValueError("Thiếu Twelve Data secret")
+    if not key: raise FeedFailure("MISSING_KEY",stage="SERIES")
     try:
         response=requests.get("https://api.twelvedata.com/time_series",
-            params={"symbol":TD[sym],"interval":"15min","outputsize":2200,
-                    "timezone":"UTC","apikey":key},timeout=20)
-        response.raise_for_status(); doc=response.json()
-    except (requests.RequestException,ValueError):
-        raise ValueError("Twelve Data không truy cập được") from None
+            params={"symbol":TD[sym],"interval":"15min","outputsize":2200,"timezone":"UTC"},
+            headers={"Authorization":"apikey "+key},timeout=20)
+    except requests.Timeout:
+        raise FeedFailure("NETWORK_TIMEOUT",stage="SERIES") from None
+    except requests.RequestException:
+        raise FeedFailure("NETWORK_UNREACHABLE",stage="SERIES") from None
+    status=response.status_code
+    if status==429:
+        raise TDQuotaBlocked("PROVIDER_429")
+    try:
+        doc=response.json()
+    except (ValueError,TypeError):
+        if status>=400: raise provider_failure("TWELVE",stage="SERIES",http_status=status) from None
+        raise FeedFailure("RESPONSE_INVALID",stage="SERIES") from None
+    code=doc.get("code") if isinstance(doc,dict) else None
+    if str(code)=="429": raise TDQuotaBlocked("PROVIDER_429")
+    if status>=400 or isinstance(doc,dict) and doc.get("status")=="error":
+        raise provider_failure("TWELVE",stage="SERIES",code=code,http_status=status)
+    if not isinstance(doc,dict):
+        raise FeedFailure("RESPONSE_INVALID",stage="SERIES")
     meta=doc.get("meta",{})
-    if str(meta.get("symbol","")).upper()!=TD[sym].upper() or meta.get("interval")!="15min":
-        raise ValueError("Metadata Twelve Data không đúng mã/khung")
-    f=pd.DataFrame(doc.get("values",[]))
-    if f.empty: raise ValueError("Twelve Data không trả nến")
-    f.index=pd.to_datetime(f.datetime,utc=True)+pd.Timedelta(minutes=15)
-    # Grace for feed publication: exclude a candle that just ended.
-    return validate(f.loc[f.index<=t-pd.Timedelta(seconds=45),["open","high","low","close"]+(["volume"] if "volume" in f else [])])
+    if not isinstance(meta,dict) or str(meta.get("symbol","")).upper()!=TD[sym].upper() or meta.get("interval")!="15min":
+        raise FeedFailure("METADATA_MISMATCH",stage="VALIDATION")
+    try:
+        f=pd.DataFrame(doc.get("values",[]))
+        if f.empty: raise FeedFailure("INSUFFICIENT_HISTORY",stage="VALIDATION")
+        f.index=pd.to_datetime(f.datetime,utc=True)+pd.Timedelta(minutes=15)
+        # Grace for feed publication: exclude a candle that just ended.
+        f=f.loc[f.index<=t-pd.Timedelta(seconds=45),["open","high","low","close"]+(["volume"] if "volume" in f else [])]
+        f=f.loc[[research_bar_allowed(sym,stamp.to_pydatetime()) for stamp in f.index]]
+        if len(f)<325: raise FeedFailure("INSUFFICIENT_HISTORY",stage="VALIDATION")
+        return validate(f)
+    except FeedFailure:
+        raise
+    except (ValueError,TypeError,IndexError,KeyError,AttributeError,OverflowError):
+        raise FeedFailure("INVALID_CANDLES",stage="VALIDATION") from None
+
+def get_twelve_orb_h1(t):
+    """One source-locked, metered H1 history call (open-labelled UTC)."""
+    import requests
+    key=os.getenv("TWELVE_DATA_API_KEY") or os.getenv("TWELVEDATA_API_KEY")
+    if not key: raise ValueError("Missing Twelve Data key")
+    response=requests.get("https://api.twelvedata.com/time_series",
+        params={"symbol":TD["XAUUSD"],"interval":"1h","outputsize":5000,"timezone":"UTC"},
+        headers={"Authorization":"apikey "+key},timeout=20)
+    if response.status_code==429: raise TDQuotaBlocked("PROVIDER_429")
+    response.raise_for_status()
+    doc=response.json()
+    if str(doc.get("code"))=="429": raise TDQuotaBlocked("PROVIDER_429")
+    meta=doc.get("meta",{})
+    if doc.get("status")=="error" or str(meta.get("symbol","")).upper()!=TD["XAUUSD"] or meta.get("interval")!="1h":
+        raise ValueError("Wrong H1 metadata")
+    raw=pd.DataFrame(doc.get("values",[]))
+    if raw.empty: raise ValueError("No H1 data")
+    raw.index=pd.to_datetime(raw.datetime,utc=True)
+    raw=raw.loc[raw.index+pd.Timedelta(hours=1)<=t-pd.Timedelta(seconds=45),["open","high","low","close"]]
+    raw=raw.loc[[all(research_bar_allowed("XAUUSD",(stamp.to_pydatetime()+timedelta(minutes=m))) for m in (15,30,45,60)) for stamp in raw.index]]
+    # validate exact alignment, finite prices & ordering before feature calculation;
+    # avoid the M15 validator's 4000 row trimming.
+    raw=raw.astype(float).sort_index()
+    if raw.empty or raw.index.has_duplicates or not (raw.index==raw.index.floor("h")).all() or not np.isfinite(raw.to_numpy()).all() or not (raw>0).all().all() or not ((raw.high>=raw[["open","close","low"]].max(axis=1)) & (raw.low<=raw[["open","close","high"]].min(axis=1))).all():
+        raise ValueError("Invalid H1 candles")
+    return raw
+
+def _orb_attach(d,f,t,*,allow_new,fetch_h1):
+    from zeus_ny_orb import STATE, VERSION, state_valid, process, active
+    path=DATA/STATE
+    if path.exists():
+        try: state=json.loads(path.read_text(encoding="utf-8"))
+        except (ValueError,OSError):state=None
+    elif os.getenv("ZEUS_ORB_INIT")=="1" and pd.Timestamp("2026-12-20",tz="UTC")<=pd.Timestamp(t)<pd.Timestamp("2027-01-04",tz="UTC"):
+        state={"version":VERSION}; atomic(path,state)
+    else:
+        state=None
+    if not state_valid(state):
+        d["ny_orb"]={"status":"WAIT_STATE_UNVERIFIED","version":VERSION,"ticket":None}
+        return True
+    try:
+        was_active=active(state)
+        state,status,events=process(state,f,t,fetch_h1,allow_new=allow_new)
+        atomic(path,state)
+        d["ny_orb"]={"status":status,"version":VERSION,"ticket":state.get("ticket"),"events":events}
+        return was_active or active(state) or status.startswith("WAIT_H1_GAP")
+    except Exception as e:
+        d["ny_orb"]={"status":"WAIT_DATA_INVALID","version":VERSION,"ticket":state.get("ticket"),"events":[]}
+        # Never assume flat after failed state evaluation.
+        return True
+
 
 def get_proxy(sym,t):
     import yfinance as yf
@@ -384,31 +524,89 @@ def get_proxy(sym,t):
     f.index=f.index.tz_convert("UTC")+pd.Timedelta(minutes=15)
     return validate(f.loc[f.index<=t-pd.Timedelta(seconds=45),["open","high","low","close"]+(["volume"] if "volume" in f else [])].dropna(subset=["open","high","low","close"]))
 
-def run_cycle(*,uploads=None,live_okx=True,force_briefing=False,offline=False):
+def _tracker_snapshot():
+    """Strict read: malformed existing tracker is not equivalent to empty."""
+    path=DATA/"active_setups.json"
+    if not path.exists(): return {}
+    try:
+        doc=json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(doc,list): doc={"XAUUSD":doc}
+        if not isinstance(doc,dict) or not all(isinstance(v,list) for v in doc.values()):
+            return None
+        return doc
+    except (ValueError,OSError): return None
+
+def _inactive(sym, reason, mode, *, closed_at=None):
+    result=no_feed(sym,reason)
+    result.update(source=source_label(sym),data_mode=mode,snapshot_image=None,
+                  display_symbol=display_symbol(sym),source_basis=source_basis(sym),
+                  v6_plan={"version":"6.1" if sym=="BTCUSD" else "6.0",
+                           "status":"WAIT_"+mode,"verdict":"WAIT"},
+                  v6_active=None,v6_events=[])
+    if closed_at is not None: result["closed_at"]=closed_at
+    return result
+
+def run_cycle(*,uploads=None,live_bitget=True,force_briefing=False,offline=False,symbols=None,persist_tracker=True):
+    if uploads and not offline: raise ValueError("CSV chỉ được dùng với offline=True.")
     if not _LOCK.acquire(blocking=False): raise RuntimeError("Một lượt quét đang chạy.")
     try:
-        t=now(); assets={}
-        for sym in SYMBOLS:
+        t=now(); assets={}; budget=None
+        prior_tracker=_tracker_snapshot() if not offline else {}
+        # If tracker is unavailable, do not mutate or infer any modeled fills.
+        can_track=persist_tracker and not offline and prior_tracker is not None
+        requested=tuple(dict.fromkeys(canonical_symbol(x) for x in symbols)) if symbols is not None else CORE_SYMBOLS
+        if offline and uploads and symbols is None:
+            requested=tuple(dict.fromkeys(requested+tuple(canonical_symbol(x) for x in uploads)))
+        if not requested or any(x not in SYMBOLS for x in requested): raise ValueError("Mã không hỗ trợ.")
+        def scan(sym):
+            nonlocal budget
+            policy="OFFLINE"
+            if not offline:
+                policy,reason=market_status(sym,t)
+                if policy not in ("OPEN","CLOSE_ONLY"):
+                    return _inactive(sym,reason,policy)
+                # Operator-held sources remain visible as NO_FEED without
+                # repeatedly calling a verified restricted/unentitled provider.
+                # Existing simulated state is retained and no cross-feed fill.
+                held={x.strip().upper() for x in os.getenv("ZEUS_FEED_HOLD", "").split(",")}
+                if sym in held:
+                    return _inactive(sym,"Nguồn tạm khóa sau kiểm tra feed; không thay thế venue","NO_FEED")
             try:
                 mode="CSV_REPLAY"
-                if uploads and sym in uploads: f=load_csv(uploads[sym],sym); source="CSV chưa xác minh"
-                elif (offline or sym!="BTCUSD") and (DATA/(sym+"_M15.csv")).exists(): f=load_csv((DATA/(sym+"_M15.csv")).read_bytes(),sym); source="CSV chưa xác minh"
-                elif offline: raise ValueError("Không có CSV offline")
+                if offline:
+                    if uploads and sym in uploads: f=load_csv(uploads[sym],sym); source="CSV chưa xác minh"
+                    elif (DATA/(sym+"_M15.csv")).exists(): f=load_csv((DATA/(sym+"_M15.csv")).read_bytes(),sym); source="CSV chưa xác minh"
+                    else: raise ValueError("Không có CSV offline")
                 elif sym=="BTCUSD":
-                    # Explicit source selection: no alternate venue or proxy, even if live_okx is True.
-                    f=get_twelve(sym,t); source=TD_BTC_SOURCE; mode="ALTERNATE"
+                    if not live_bitget: return _inactive(sym,"Bitget disabled; no alternate price feed","NO_FEED")
+                    f=get_bitget(t); source=BITGET_BTC_SOURCE; mode="LIVE_API"
                 else:
+                    if budget is None: budget=check_td_budget()
+                    budget.consume()
                     try:
-                        f=get_twelve(sym,t); source="Twelve Data "+TD[sym]; mode="ALTERNATE"
-                    except Exception:
-                        if os.getenv("ZEUS_ENABLE_PROXY")!="1": raise
-                        f=get_proxy(sym,t); source="Yahoo Finance "+PROXY[sym]+" (proxy)"; mode="PROXY"
-                d=scan_one(sym,f,now()); d.update(source=source,data_mode=mode,execution_source_verified=False)
+                        f=get_twelve(sym,t)
+                    except TDQuotaBlocked:
+                        budget.block()
+                        raise
+                    source=source_label(sym); mode="ALTERNATE"
+                clock=now()
+                if not offline:
+                    if f.empty: raise ValueError("Không có nến đã đóng")
+                    latest=f.index[-1].to_pydatetime()
+                    if latest>clock: raise ValueError("Nến tương lai")
+                    if policy=="CLOSE_ONLY" and latest!=final_close(sym,t):
+                        return _inactive(sym,"Final eligible M15 not verified; no tracker change","STALE",closed_at=latest.isoformat())
+                    if clock-latest>pd.Timedelta(minutes=20):
+                        return _inactive(sym,"Stale M15 feed; no setup or tracker change","STALE",closed_at=latest.isoformat())
+                d=scan_one(sym,f,clock); d.update(source=source,data_mode=mode,execution_source_verified=False,
+                    display_symbol=display_symbol(sym),source_basis=source_basis(sym) if not offline else "UNVERIFIED_CSV",
+                    scan_phase=policy)
                 if mode!="LIVE_API":
-                    d.update(action_gate="WAIT",reason="Nguồn thay thế / CSV chỉ để nghiên cứu, không xác nhận lệnh trên venue chuẩn.",pre_expansion=False)
+                    d.update(action_gate="WAIT",reason="Nguồn nghiên cứu / CSV không xác nhận lệnh trên venue chuẩn.",pre_expansion=False)
                 # Gamma values are valid only for the exact series and price units.
-                if mode!="LIVE_API" or d.get("gamma_instrument")!="BTC-USDT-SWAP" or d.get("gamma_stale") is not False:
-                    d.update(gex_regime="N/A · chưa khớp nguồn",gamma_flip=None,call_wall=None,put_wall=None,gamma_wall_guard="UNVERIFIED")
+                if mode!="LIVE_API" or d.get("gamma_instrument")!=BITGET_BTC_INSTRUMENT or d.get("gamma_stale") is not False:
+                    d.update(gex_regime="N/A · chưa khớp nguồn",gamma_flip=None,call_wall=None,put_wall=None,gamma_wall_guard="UNVERIFIED",
+                             gamma_source=None,gamma_as_of=None,gamma_instrument=None,gamma_stale=None)
                 from zeus_amd_plan import build_amd_plan
                 from zeus_diagnostics import build_diagnostics
                 d["amd_plan"]=build_amd_plan(f,d,sym)
@@ -425,25 +623,43 @@ def run_cycle(*,uploads=None,live_okx=True,force_briefing=False,offline=False):
                 htf_bounds=pd.DataFrame(bounds,columns=["timestamp","htf_low","htf_high"]).set_index("timestamp") if bounds else None
                 d.update(build_diagnostics(f,htf_bounds=htf_bounds))
                 from zeus_options import load_surface
-                instrument="BTC-USDT-SWAP" if mode=="LIVE_API" else TD[sym] if mode=="ALTERNATE" else PROXY[sym] if mode=="PROXY" else "UNVERIFIED_CSV"
+                instrument=BITGET_BTC_INSTRUMENT if mode=="LIVE_API" else TD[sym] if mode=="ALTERNATE" else "UNVERIFIED_CSV"
                 d["vol_surface"].update(load_surface(DATA/"options_surface.json",sym,instrument,now()))
                 d["provenance"]={"ohlcv_feed":source,"mode":mode,"closed_at":d["closed_at"],"price_basis":"trade candles" if mode=="LIVE_API" else "provider OHLC; not execution venue",
-                    "volume_basis":"OKX contracts" if mode=="LIVE_API" else "provider-reported; volume type unverified",
+                    "volume_basis":"Bitget BTC base trade volume" if mode=="LIVE_API" else "provider-reported; volume type unverified" if "volume" in f and f.volume.notna().any() else "UNAVAILABLE",
                     "options_gamma":d.get("gex_regime"),"options_surface_sabr":d["vol_surface"]["options_surface_status"],"liquidity_heatmap":"STRUCTURAL_OHLC_POOL (not L2 DOM)"}
                 d["gate_checks"]=gate_checks(d)
                 criteria={"source":"Exact execution venue + independent validation","fresh":"Closed bar age <= 20m","rk":">= 1.25","wkb":">=90% independently calibrated","rr":">=3.0 after costs","ev":">=+0.25R","stress":"Positive same-feed OOS stress LCB","guard":"CLEAR","gamma":"Verified instrument + wall clearance","side":"Aligned scattering regime"}
                 values={"source":d["execution_source_verified"],"fresh":d["age_minutes"],"rk":d["r_k"],"wkb":d.get("wkb_reject_pct"),"rr":d.get("rr_net"),"ev":d.get("ev_eff"),"stress":d.get("stress_lcb"),"guard":d.get("v43_guard"),"gamma":d.get("gamma_wall_guard"),"side":d.get("side")}
                 d["rule_matrix"]=[{"rule":k,"status":"PASS" if ok else "BLOCK","value":values[k],"threshold":criteria[k]} for k,ok in d["gate_checks"].items()]
                 d["rule_matrix"].append({"rule":"HTF EQ chop","status":"BLOCK" if d["amd_plan"]["in_eq_chop"] else "UNVERIFIED" if d["amd_plan"]["htf_pos_pct"] is None else "CONTEXT","value":d["amd_plan"]["htf_zone"]})
-                if sym=="BTCUSD" and source==TD_BTC_SOURCE:
+                if sym=="BTCUSD" and source==BITGET_BTC_SOURCE:
                     from zeus_v61_reversal import early_context
                     d["early_reversal"]=early_context(f)
                     d["snapshot_timeframe"]="M30"
-                    d["open_interest"]={"status":"UNAVAILABLE","reason":"Twelve Data OHLCV; no verified derivatives OI"}
+                    from zeus_bitget import evidence
+                    d["open_interest"]=evidence(f)
+                    d["provenance"]["quote_volume_basis"]="Bitget USDT quote turnover" if "quote_volume" in f else "UNAVAILABLE"
+                    d["provenance"]["oi_basis"]="Bitget period-end OI (base BTC, quote USDT notional); exact close alignment, historical availability unverified"
+                    for tf,minutes in (("M15",15),("M30",30)):
+                        for event in d["early_reversal"][tf].get("events",[]):
+                            event["oi_evidence"]=evidence(f,event["closed_at"],minutes)
                 from zeus_v6_tactical import attach_v6_plan
-                attach_v6_plan(d, f, sym, t, data_dir=DATA, offline=offline)
-                # Independent private evidence capture; failure cannot change signal decisions.
-                if not offline and os.getenv("ZEUS_REPLAY_CAPTURE") == "1":
+                orb_block=False
+                if sym=="XAUUSD" and can_track and os.getenv("ZEUS_ORB_ENABLED")=="1":
+                    def fetch_orb_h1():
+                        budget.consume()
+                        try:return get_twelve_orb_h1(t)
+                        except TDQuotaBlocked:
+                            budget.block();raise
+                    unresolved={k:v for k,v in prior_tracker.items() if k in ("XAUUSD","XAUUSD_LEGACY_FEED")}
+                    orb_block=_orb_attach(d,f,t,allow_new=policy=="OPEN" and not _tracker_active(unresolved),fetch_h1=fetch_orb_h1)
+                attach_v6_plan(d, f, sym, t, data_dir=DATA, offline=not can_track,block_new=orb_block)
+                if not can_track and not offline and prior_tracker is None:
+                    d["tracker_warning"]="TRACKER_STATE_INVALID; no lifecycle mutation"
+                # Existing authorized replay scope only; Actions artifacts are public. Never
+                # add new Bitget/FX/oil raw bars to public artifacts. Decisions remain logged.
+                if not offline and os.getenv("ZEUS_REPLAY_CAPTURE") == "1" and sym in ("XAUUSD","USTEC"):
                     try:
                         from zeus_replay_audit import capture_frame
                         capture_frame(f, d, sym, DATA / "replay_run", captured_at=now().isoformat(),
@@ -456,7 +672,7 @@ def run_cycle(*,uploads=None,live_okx=True,force_briefing=False,offline=False):
                     try:
                         from zeus_amd_forward import render_forward
                         dest=OUT/"snapshots"/(sym+"_amd_latest.png")
-                        if sym=="BTCUSD" and source==TD_BTC_SOURCE:
+                        if sym=="BTCUSD" and source==BITGET_BTC_SOURCE:
                             if d.get("stale"):
                                 raise ValueError("Stale BTC candle")
                             from zeus_v61_snapshot import render_crypto_snapshot
@@ -480,15 +696,48 @@ def run_cycle(*,uploads=None,live_okx=True,force_briefing=False,offline=False):
                             d[name+'_image']=dest.as_posix()
                     except Exception as exc:
                         d["additional_card_error"]=type(exc).__name__
-                assets[sym]=d
+                return d
+            except TDQuotaBlocked:
+                return _inactive(sym,"Twelve Data quota unavailable; no retries", "QUOTA_BLOCKED")
             except Exception as e:
-                # Do not persist raw exception strings or request URLs (may contain keys).
-                assets[sym]=no_feed(sym,"NO_FEED / DATA_INVALID · "+type(e).__name__)
-                if sym=="BTCUSD" and not offline:
-                    assets[sym].update(source=TD_BTC_SOURCE,data_mode="NO_FEED",snapshot_image=None,
-                                       v6_plan={"version":"6.1","status":"WAIT_NO_FEED","verdict":"WAIT"})
-            _audit(assets[sym])
-        snap=dict(schema_version=2,engine_version="4.3-plus-motion-research",updated_at=now().isoformat(),amd_phase=amd_clock()["amd_phase"],assets=assets)
+                # No raw exception strings or request URLs (may contain credentials).
+                if offline:
+                    row=no_feed(sym,"NO_FEED / DATA_INVALID · "+type(e).__name__)
+                    row.update(source="CSV offline — no verified input",data_mode="NO_FEED",
+                               display_symbol=display_symbol(sym),source_basis="UNVERIFIED_CSV",
+                               snapshot_image=None,v6_plan={"version":"6.1" if sym=="BTCUSD" else "6.0",
+                                                            "status":"WAIT_NO_FEED","verdict":"WAIT"},
+                               v6_active=None,v6_events=[])
+                    return row
+                return _inactive(sym,"NO_FEED / DATA_INVALID · "+type(e).__name__,"NO_FEED")
+        for sym in requested:
+            assets[sym]=scan(sym)
+            if not offline and persist_tracker: _audit(assets[sym])
+        # Forex fallback is never an alternate source. Explicit/manual,
+        # replay and no-track calls never add unrequested instruments.
+        fallback, fallback_reason=(False,"EXPLICIT_OR_REPLAY")
+        if symbols is None and can_track:
+            # Previous published state may retain an unresolved active setup
+            # when a GitHub cache was not restored; do not infer a flat book.
+            last=read_state().get("assets",{})
+            previous_active={k:[v["v6_active"]] for k,v in last.items()
+                             if k in CORE_SYMBOLS and isinstance(v,dict) and isinstance(v.get("v6_active"),dict)}
+            if any((v.get("ny_orb") or {}).get("status") not in (None,"WAIT") for v in assets.values()):
+                fallback,fallback_reason=False,"ORB_ACTIVE_OR_UNVERIFIED"
+            elif _tracker_active(previous_active):
+                fallback,fallback_reason=False,"PREVIOUS_SNAPSHOT_ACTIVE"
+            else:
+                fallback,fallback_reason=fallback_status(assets,prior_tracker,_tracker_snapshot(),t)
+            if fallback:
+                for sym in FOREX_SYMBOLS:
+                    assets[sym]=scan(sym)
+                    if persist_tracker: _audit(assets[sym])
+        snap=dict(schema_version=2,engine_version="4.3-plus-motion-research",updated_at=now().isoformat(),
+                  amd_phase=amd_clock()["amd_phase"],assets=assets,
+                  scan_policy={"core":list(CORE_SYMBOLS),"forex_fallback":fallback_reason,
+                               "twelve_symbol_requests":budget.attempted if budget else 0,
+                               "twelve_quota":budget.reason if budget else "NOT_REQUESTED",
+                               "twelve_usage_probes":budget.probe_attempted if budget else 0})
         atomic(STATE_FILE,snap); return snap
     finally: _LOCK.release()
 
@@ -496,7 +745,10 @@ if __name__=="__main__":
     p=argparse.ArgumentParser()
     p.add_argument("--once",action="store_true"); p.add_argument("--offline",action="store_true")
     p.add_argument("--self-test",action="store_true")
-    p.add_argument("--plan","--engine",dest="plan",choices=SYMBOLS,help="Read last saved snapshot; does not fetch or notify")
+    p.add_argument("--symbols",nargs="+",type=canonical_symbol,choices=SYMBOLS,
+                   help="Explicit source-locked symbols only; no automatic Forex expansion")
+    p.add_argument("--no-track",action="store_true",help="No simulated tracker mutation/events (manual snapshots)")
+    p.add_argument("--plan","--engine",dest="plan",type=canonical_symbol,choices=SYMBOLS,help="Read last saved snapshot; does not fetch or notify")
     args=p.parse_args()
     if args.self_test:
         import unittest
@@ -506,4 +758,4 @@ if __name__=="__main__":
         state=read_state();asset=state.get("assets",{}).get(args.plan)
         print(json.dumps({"updated_at":state.get("updated_at"),"symbol":args.plan,"mode":"SAVED_SNAPSHOT_ONLY","asset":asset or no_feed(args.plan,"No saved snapshot")},ensure_ascii=False,indent=2))
     else:
-        print(json.dumps(run_cycle(offline=args.offline),ensure_ascii=False,indent=2))
+        print(json.dumps(run_cycle(offline=args.offline,symbols=args.symbols,persist_tracker=not args.no_track),ensure_ascii=False,indent=2))

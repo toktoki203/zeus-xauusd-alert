@@ -79,6 +79,13 @@ def _mc_m15_paths(p0: float, mu_1h: float, sigma_1h: float, horizon_bars: int = 
 def compute_v6_tactical(f: pd.DataFrame, d: Dict[str, Any], sym: str, t: datetime) -> Dict[str, Any]:
     """Compute causal v6.0 Quantum-SMC state and optimal entry/SL*/TP1/TP2 candidate."""
     from zeus_quant_engine import aggregate
+    from zeus_market_policy import FOREX_SYMBOLS
+    # Existing v6 cost, absolute stop floors and price precision are not
+    # calibrated for WTI spot/FX. Compute diagnostics independently, but
+    # do not invent their execution assumptions or register trades.
+    if sym=="USOIL" or sym in FOREX_SYMBOLS:
+        return {"version":"6.0","status":"WAIT_UNCALIBRATED_INSTRUMENT","verdict":"WAIT",
+                "block_reason":"UNVERIFIED_TICK_COST_RISK_MODEL","setup":None,"setup_candidate":None}
 
     offset = int(d.get("session_anchor_utc", 0))
     h1 = aggregate(f, 1, offset)
@@ -120,6 +127,8 @@ def compute_v6_tactical(f: pd.DataFrame, d: Dict[str, Any], sym: str, t: datetim
         "qkernel_fv": qm["qkernel_fv"],
         "qkernel_z": qm["qkernel_z"],
         "footprint_delta": qm["footprint_delta"],
+        "footprint_basis":"OHLC geometry proxy; not DOM or observed orderflow",
+        "volume_available":bool(qm.get("volume_available")),
         "amd_phase": smc["amd_phase"],
         "manip_dir": smc["manip_dir"],
         "manip_level": smc["manip_level"],
@@ -211,6 +220,7 @@ def compute_v6_tactical(f: pd.DataFrame, d: Dict[str, Any], sym: str, t: datetim
         "wkb_reject_pct": wkb_rej_pct,
         "zone_tag": zone_tag,
         "cost_usd": round(roundtrip_cost, 2),
+        "cost_basis":"research estimate; not verified execution fee; USDT price points per BTC" if sym=="BTCUSD" else "research estimate; not verified execution fee",
         "mc_fill_pct": round(float(bar_stats["fill_pct"]), 1),
         "mc_p_tp_pct": round(float(bar_stats["p_tp_pct"]), 1) if bar_stats.get("p_tp_pct") is not None else None,
         "mc_ev_eff_r": round(float(bar_stats["ev_eff"]), 3),
@@ -243,6 +253,7 @@ def attach_v6_plan(
     *,
     data_dir: Path,
     offline: bool = False,
+    block_new: bool = False,
 ) -> None:
     """
     Compute & attach v6_plan, update persistent trade lifecycle state (when not offline),
@@ -250,15 +261,16 @@ def attach_v6_plan(
     Preserves all frozen v4.3 top-level schema fields intact.
     """
     v6 = compute_v6_tactical(f, d, sym, t)
-    from zeus_quant_engine import TD_BTC_SOURCE, TD_BTC_BASIS
-    exact_crypto=sym=="BTCUSD" and d.get("source")==TD_BTC_SOURCE and d.get("data_mode")=="ALTERNATE"
+    from zeus_market_policy import BITGET_BTC_SOURCE, BITGET_BTC_BASIS, source_label, source_basis, FOREX_SYMBOLS
+    exact_crypto=sym=="BTCUSD" and d.get("source")==BITGET_BTC_SOURCE and d.get("data_mode")=="LIVE_API"
+    exact_td=sym in ("XAUUSD","USTEC") and d.get("source")==source_label(sym) and d.get("data_mode")=="ALTERNATE"
     early=d.get("early_reversal") if exact_crypto else None
     if exact_crypto:
         stages=[(early or {}).get(tf,{}) for tf in ("M15","M30")]
         candidate=v6.get("setup_candidate")
         if candidate:
             if d.get("stale") or not all(x.get("status") for x in stages) or any(x.get("status")=="NO_VOLUME_OR_WARMUP" for x in stages):
-                v6.update(status="FILTERED_WAIT",setup=None,setup_candidate=None,block_reason="TWELVE_VOLUME_UNAVAILABLE")
+                v6.update(status="FILTERED_WAIT",setup=None,setup_candidate=None,block_reason="BITGET_VOLUME_UNAVAILABLE_OR_WARMUP")
             elif candidate["side"]=="BUY" and any(x.get("veto_long") for x in stages):
                 v6.update(status="FILTERED_WAIT",setup=None,setup_candidate=None,block_reason="EARLY_TRAP_VETO_LONG")
             elif candidate["side"]=="SELL" and any(x.get("veto_long") or x.get("status")=="PUMP_FAIL" for x in stages):
@@ -266,11 +278,25 @@ def attach_v6_plan(
             elif (candidate.get("mc_ev_eff_r", -1) < 0.10 or (candidate.get("mc_lcb_95_r") or 0) <= 0 or candidate["rr_net"] < 2.0 or candidate["cost_usd"] / max(candidate["risk"], 1e-9) > 0.15):
                 v6.update(status="FILTERED_WAIT",setup=None,setup_candidate=None,block_reason="BTC_RESEARCH_COST_EV_GATE")
             else:
-                candidate["source_basis"]=TD_BTC_BASIS
-                candidate["id"]+=":TD"
+                candidate["source_basis"]=BITGET_BTC_BASIS
+                candidate["id"]+=":BITGET_PERP"
         v6["early_reversal"]={tf:x.get("status") for tf,x in zip(("M15","M30"),stages)}
     elif sym=="BTCUSD":
         v6.update(status="FILTERED_WAIT",setup=None,setup_candidate=None,block_reason="UNVERIFIED_CRYPTO_SOURCE")
+    elif exact_td:
+        candidate=v6.get("setup_candidate")
+        if candidate:
+            candidate["source_basis"]=source_basis(sym)
+            candidate["id"]+=":TD"
+    elif sym not in ("USOIL",*FOREX_SYMBOLS):
+        # CSV/proxy output may remain descriptive, but is ineligible for a
+        # private tracker entry or an automated modeled-setup alert.
+        v6.update(status="FILTERED_WAIT",setup=None,setup_candidate=None,block_reason="UNVERIFIED_RESEARCH_SOURCE")
+    if d.get("scan_phase")=="CLOSE_ONLY":
+        v6.update(status="WAIT_MARKET_CLOSED",setup_candidate=None,setup=None,
+                  block_reason="CLOSE_OBSERVATION_ONLY")
+    if block_new:
+        v6.update(status="FILTERED_WAIT",setup_candidate=None,setup=None,block_reason="NY_ORB_ACTIVE_OR_UNVERIFIED")
     d["v6_plan"] = v6
     events: List[Dict[str, Any]] = []
     active_for_sym: Optional[Dict[str, Any]] = None
@@ -278,16 +304,21 @@ def attach_v6_plan(
     state_file = Path(data_dir) / "active_setups.json"
     daily_dir = Path(data_dir) / "daily"
 
-    if not offline and d.get("data_mode") in ("ALTERNATE", "LIVE_API", "PROXY") and not d.get("stale") and (sym!="BTCUSD" or exact_crypto):
+    if not offline and d.get("stale") is False and (exact_crypto or exact_td):
         tracker = load_tracker_state(state_file)
         sym_setups = list(tracker.get(sym, []))
-        if exact_crypto:
-            # Never replay old OKX or unlabelled setups on a different Twelve Data price series.
-            legacy=[x for x in sym_setups if x.get("source_basis")!=TD_BTC_BASIS]
-            if legacy:
-                tracker.setdefault("BTCUSD_LEGACY_FEED",[]).extend(legacy)
-                d["legacy_crypto_paused"]=len(tracker["BTCUSD_LEGACY_FEED"])
-            sym_setups=[x for x in sym_setups if x.get("source_basis")==TD_BTC_BASIS]
+        # Preserve all old unlabelled or differently sourced setups; they
+        # may never be evaluated as though they belonged to the new series.
+        basis=source_basis(sym)
+        legacy=[x for x in sym_setups if x.get("source_basis")!=basis]
+        if legacy:
+            legacy_key=sym+"_LEGACY_FEED"
+            prior=list(tracker.get(legacy_key,[]))
+            prior.extend(x for x in legacy if not any(y.get("id")==x.get("id") and y.get("source_basis")==x.get("source_basis") for y in prior))
+            tracker[legacy_key]=prior
+            d["legacy_feed_paused"]=len(prior)
+            if exact_crypto: d["legacy_crypto_paused"]=len(prior)
+        sym_setups=[x for x in sym_setups if x.get("source_basis")==basis]
         sym_setups, events = update_symbol_setups_chrono(sym_setups, f, daily_dir=daily_dir)
 
         cand = v6.get("setup_candidate")
@@ -301,6 +332,13 @@ def attach_v6_plan(
                             "event_id": f"{cand['id']}:NEW_SETUP",
                             "symbol": sym,
                             "kind": "NEW_SETUP",
+                            "setup_id":cand["id"],
+                            "closed_at":d.get("closed_at"),
+                            "side":cand.get("side"), "entry":cand.get("entry"),
+                            "sl":cand.get("sl"), "tp1":cand.get("tp1"), "tp2":cand.get("tp2"),
+                            "source_basis":cand.get("source_basis"), "source":d.get("source"),
+                            "event_setup":{k:cand.get(k) for k in
+                                           ("id","symbol","label","side","zone_tag","regime","entry","sl","tp1","tp2","source_basis","state")},
                             "text": (
                                 f"🎯 <b>NEW SETUP {sym} {cand['side']}</b> ({cand['zone_tag']}) • "
                                 f"Entry <code>{cand['entry']:,.2f}</code> | SL* <code>{cand['sl']:,.2f}</code> | "
@@ -326,8 +364,12 @@ def attach_v6_plan(
                 if ev.get("top") is not None:detail+=f"\nZone {_px(ev.get('bottom'))}–{_px(ev.get('top'))}"
                 if ev.get("fvg_high") is not None:detail+=f"\nFVG {_px(ev.get('fvg_low'))}–{_px(ev.get('fvg_high'))}"
                 if ev.get("pattern"):detail+=" · "+str(ev["pattern"])
-                detail+="\nOI: không có nguồn xác minh · chỉ OHLCV Twelve Data"
-                events.append(dict(event_id=f"TWELVE:{tf}:{ev['closed_at']}:{kind}",symbol=sym,kind="EARLY_REVERSAL",
+                oi=ev.get("oi_evidence") or {}
+                if oi.get("status")=="ALIGNED":
+                    detail+="\nOI cùng nến: ngữ cảnh thay đổi vị thế; không chứng minh volume giả"
+                else:
+                    detail+="\nOI: thiếu mẫu cùng thời điểm; không xác nhận volume giả"
+                events.append(dict(event_id=f"BITGET_PERP:{tf}:{ev['closed_at']}:{kind}",symbol=sym,kind="EARLY_REVERSAL",
                     tf=tf,closed_at=ev["closed_at"],text=label+"\n"+detail+"\nWATCH nghiên cứu; không phải lệnh, không chứng minh volume giả."))
 
     d["v6_active"] = _clean_json(active_for_sym)
@@ -469,6 +511,75 @@ def _event_text(ev: Dict[str, Any]) -> str:
     return text
 
 
+def _transition_only(snap, previous, now, output, reserve):
+    """Render exact current modeled transition, not a signal/heartbeat status.
+
+    Entry touch and lifecycle results are from the closed-candle simulator;
+    all order fields are sourced from immutable event data (not a later
+    active ticket). Feed and venue change must never revive an old ticket.
+    """
+    from zeus_market_policy import SYMBOLS, display_symbol, source_label, source_basis, is_crypto_only
+    from datetime import timedelta
+    allowed={
+        "NEW_SETUP":"SETUP MÔ PHỎNG MỚI",
+        "FILLED":"GIÁ CHẠM ENTRY",
+        "TP1_HIT":"CHẠM TP1 · DỜI SL BE+0.1R",
+        "SL_HIT":"GIÁ CHẠM SL",
+        "BE_TRAIL_HIT":"GIÁ CHẠM SL/BE TRAILING",
+        "TP2_FULL_CLOSE":"CHẠM TP2 · KẾT THÚC",
+        "SWING_HOLD":"TP2 · THEO DÕI SWING",
+        "STRONG_BOUNCE_EXIT":"ĐẢO CHIỀU · KẾT THÚC",
+        "CANCEL_SL":"VÔ HIỆU SETUP TRƯỚC ENTRY",
+        "EXPIRED":"HẾT HẠN SETUP",
+    }
+    result=[dict(item) for item in output]
+    reservations=dict(reserve)
+    for sym,d in (snap.get("assets") or {}).items():
+        if sym not in SYMBOLS or (is_crypto_only(now) and sym!="BTCUSD"):continue
+        mode="LIVE_API" if sym=="BTCUSD" else "ALTERNATE"
+        if not isinstance(d,dict) or d.get("stale") is not False or d.get("data_mode")!=mode or d.get("source")!=source_label(sym):
+            continue
+        try:
+            closed=pd.Timestamp(d["closed_at"])
+            if closed.tzinfo is None or not timedelta(0)<=now-closed<=timedelta(minutes=20):continue
+        except (KeyError,ValueError,TypeError):continue
+        for ev in (d.get("v6_events") or []):
+            if not isinstance(ev,dict):continue
+            kind=ev.get("kind");eid=ev.get("event_id")
+            if kind not in allowed or not isinstance(eid,str) or not eid.endswith(":"+kind) or ev.get("symbol") not in (None,sym):continue
+            # Old transitions replayed after interruptions stay in log, not Telegram.
+            try:
+                ev_closed=pd.Timestamp(ev["closed_at"])
+                if ev_closed.tzinfo is None or ev_closed>closed or not timedelta(0)<=now-ev_closed<=timedelta(minutes=65):continue
+            except (ValueError,TypeError,KeyError):continue
+            rkey="V6:"+eid
+            if rkey in previous or rkey in reservations:continue
+            v6=d.get("v6_plan") or {}
+            if kind=="NEW_SETUP":
+                candidates=(ev.get("event_setup"),d.get("v6_active"),v6.get("setup_candidate"))
+                exact=next((x for x in candidates if isinstance(x,dict) and f"{x.get('id')}:{kind}"==eid),None)
+            else:
+                exact=ev.get("event_setup")
+                if not isinstance(exact,dict) or f"{exact.get('id')}:{kind}"!=eid:continue
+            if not isinstance(exact,dict) or exact.get("side") not in ("BUY","SELL"):continue
+            if exact.get("symbol") not in (sym,None):continue
+            if exact.get("source_basis")!=source_basis(sym):continue
+            if any(_px(exact.get(k))=="—" for k in ("entry","sl","tp1")):continue
+            side=exact["side"]
+            icon="🟢" if side=="BUY" else "🔴"
+            trend=f"{icon} {side} · {allowed[kind]} (mô phỏng) · thực thi WAIT"
+            reason=" · ".join(x for x in (_one_line(exact.get("zone_tag"),""),_reason_label(exact.get("regime"),regime=True)) if x)
+            reason=(reason+" · "+("mới từ nến đã đóng" if kind=="NEW_SETUP" else "chuyển trạng thái nến đã đóng")+" · không xác nhận khớp broker")
+            body=_five_lines(trend,entry=exact.get("entry"),sl=exact.get("sl"),tp1=exact.get("tp1"),tp2=exact.get("tp2"),reason=reason)
+            stamp=ev_closed.tz_convert(VN).strftime("%d/%m/%Y %H:%M")
+            header=f"🔔 ZEUS v{v6.get('version','6.0')} · {display_symbol(sym)} · M15 · {stamp} GMT+7 · {_source(sym,d)}"
+            # A transport image may reflect the latest decision, not necessarily
+            # this earlier transition; keep the alert text-only to avoid mismatch.
+            reservations[rkey]=now.isoformat()
+            result.append({"key":rkey,"caption":f"{header}\n{body}"[:1000],"image":None,"require_image":False})
+    return result,reservations
+
+
 def enhance_notify_plan(
     snap: Dict[str, Any],
     previous: Dict[str, Any],
@@ -478,11 +589,14 @@ def enhance_notify_plan(
     *,
     bootstrap: bool = False,
     allow_daily: bool = True,
+    event_only: bool = False,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     """
     Safely upgrade Telegram notifications when `v6_plan` / `v6_events` are populated.
     If no asset contains `v6_plan` or `v6_events` (e.g., legacy test fixtures), returns (output, reserve) verbatim.
     """
+    if event_only:
+        return _transition_only(snap, previous, now, output, reserve)
     assets = snap.get("assets") if isinstance(snap, dict) else None
     if not isinstance(assets, dict) or not any(
         isinstance(d, dict) and ("v6_plan" in d or "v6_events" in d) for d in assets.values()

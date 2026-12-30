@@ -159,7 +159,7 @@ def test_amd_png_and_telegram_start_of_day_session_enrichment(tmp_path, monkeypa
     orig = af.forecast
     monkeypatch.setattr(af, "forecast", lambda d: orig(d, n=800, ns=400))
 
-    # Test 1: Start-of-Day (08:00 VN = 01:00Z) sends DAILY_AMD photo enriched with v6.0 levels
+    # Test 1: Start-of-day actual NEW_SETUP is an event, not a DAILY_AMD/WAIT blast.
     f_day = _trend_bars(360, slope=0.65, end_utc="2026-12-23T01:00:00Z")
     t_day = f_day.index[-1].to_pydatetime()
     d_day = z.scan_one("XAUUSD", f_day, t_day)
@@ -196,8 +196,8 @@ def test_amd_png_and_telegram_start_of_day_session_enrichment(tmp_path, monkeypa
     items, reserve = make_plan(snap, {}, t_day)
     assert len(items) == 1
     cap = items[0]["caption"]
-    assert items[0]["require_image"] is True
-    assert "AMD NGÀY" in cap and "tạm tính" in cap
+    assert items[0]["require_image"] is False
+    assert "SETUP MÔ PHỎNG MỚI" in cap and "AMD NGÀY" not in cap
     assert "v6.0" in cap and "Stoploss:" in cap and "TP1/2:" in cap
     assert "không phải OANDA" in cap
     assert len(cap) <= 1000
@@ -206,7 +206,7 @@ def test_amd_png_and_telegram_start_of_day_session_enrichment(tmp_path, monkeypa
     items2, reserve = make_plan(snap, reserve, t_day + timedelta(minutes=1))
     assert items2 == []
 
-    # Test 2: Session Open (London Pre-Open 07:30Z = 14:30 VN) sends enriched London photo
+    # Test 2: 14:30 VN sends one consolidated brief plus an actual new event.
     f_eu = _trend_bars(360, slope=0.65, end_utc="2026-12-23T07:30:00Z")
     t_eu = f_eu.index[-1].to_pydatetime()
     d_eu = z.scan_one("XAUUSD", f_eu, t_eu)
@@ -214,8 +214,8 @@ def test_amd_png_and_telegram_start_of_day_session_enrichment(tmp_path, monkeypa
     d_eu["amd_plan"] = dict(d_day["amd_plan"], asia_complete=True, amd_phase="M")
     attach_v6_plan(d_eu, f_eu, "XAUUSD", t_eu, data_dir=tmp_path / "eu", offline=False)
     items_eu, _ = make_plan({"assets": {"XAUUSD": d_eu}}, reserve, t_eu)
-    assert len(items_eu) == 1
-    cap_eu = items_eu[0]["caption"]
-    assert "London" in cap_eu
-    assert "v6.0" in cap_eu and "TP1/2:" in cap_eu and "mô phỏng" in cap_eu
-    assert len(cap_eu) <= 1000
+    assert len(items_eu) == 2
+    brief,event = items_eu
+    assert "Đầu phiên Âu" in brief["caption"] and "XAUUSD" in brief["caption"]
+    assert "v6.0" in event["caption"] and "TP1/2:" in event["caption"] and "mô phỏng" in event["caption"]
+    assert len(brief["caption"]) <= 1000 and len(event["caption"]) <= 1000

@@ -310,6 +310,13 @@ def _step_setup_bar(
                     s["sl"] = sw_trail
 
     s["last_bar_iso"] = bar_ts_iso
+    if event is not None:
+        # Immutable scalar snapshot of the *actual* modeled transition. It is
+        # retained even when the setup is subsequently removed or replaced.
+        event["closed_at"] = bar_ts_iso
+        event["event_setup"] = {k:s.get(k) for k in (
+            "id", "symbol", "side", "state", "entry", "sl", "tp1", "tp2",
+            "orig_sl", "zone_tag", "regime", "source_basis", "tp1_hit", "tp2_hit")}
     return closed, event, record
 
 

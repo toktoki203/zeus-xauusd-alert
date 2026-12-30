@@ -8,6 +8,15 @@ on:
         description: 'Send one neutral Quant delivery test; do not scan or change tracker'
         type: boolean
         default: false
+      feed_preflight:
+        description: 'Read-only input-feed, cache and private-route verification; never send a message'
+        type: boolean
+        default: false
+      feed_scope:
+        description: 'Feed preflight scope only (ready excludes held oil; btc_only for crypto warmup)'
+        type: choice
+        options: [all, ready, btc_only, btc_oil]
+        default: all
   workflow_call:
     secrets:
       TELEGRAM_BOT_TOKEN:
@@ -60,6 +69,54 @@ jobs:
       - run: python -m py_compile zeus_*.py
       - run: python zeus_quant_engine.py --self-test
       - run: python -m pytest -q tests
+  preflight:
+    # Existing workflow may be dispatched from the named operator-owned branch
+    # before merging. No secrets are made available to PR validation jobs.
+    if: github.repository == 'toktoki203/zeus-xauusd-alert' && github.event_name == 'workflow_dispatch' && inputs.route_check != true && (github.ref == 'refs/heads/zeus-two-tier-cutover-20261230' || (github.ref == 'refs/heads/main' && inputs.feed_preflight == true))
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt
+      - name: Read prior simulated tracker cache (no save)
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            data/active_setups.json
+            data/daily/
+          key: zeus-v6-tracker-v1-preflight-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            zeus-v6-tracker-v1-
+      - name: Read prior delivery cache (no save)
+        uses: actions/cache/restore@v4
+        with:
+          path: data/telegram_delivery.json
+          key: zeus-v43-delivery-v1-preflight-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            zeus-v43-delivery-v1-
+      - name: Check state and route, never send
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.QUANT_PRIVATE_TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.QUANT_PRIVATE_TELEGRAM_CHAT_ID }}
+        run: python zeus_runtime_guard.py --route
+      - name: Check live source entitlement and freshness, status only
+        if: always() && !cancelled()
+        env:
+          TWELVE_DATA_API_KEY: ${{ secrets.TWELVE_DATA_API_KEY || secrets.TWELVEDATA_API_KEY }}
+          FEED_SCOPE: ${{ inputs.feed_scope }}
+        run: |
+          if [ "$FEED_SCOPE" = "btc_oil" ]; then
+            python zeus_feed_preflight.py --symbols BTCUSD USOIL
+          elif [ "$FEED_SCOPE" = "ready" ]; then
+            python zeus_feed_preflight.py --symbols XAUUSD BTCUSD USTEC EURUSD GBPUSD USDJPY
+          elif [ "$FEED_SCOPE" = "btc_only" ]; then
+            python zeus_feed_preflight.py --symbols BTCUSD
+          else
+            python zeus_feed_preflight.py
+          fi
   route_check:
     if: github.event_name == 'workflow_dispatch' && inputs.route_check == true && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
@@ -98,7 +155,7 @@ jobs:
           print("QUANT_PRIVATE_ROUTE_ACK message_id=" + str(res["message_id"]) + " sender=@zeus_zc_quant_bot chat=private")
           PY
   scan:
-    if: github.event_name != 'pull_request' && !(github.event_name == 'workflow_dispatch' && inputs.route_check == true)
+    if: github.repository == 'toktoki203/zeus-xauusd-alert' && github.ref == 'refs/heads/main' && vars.ZEUS_TWO_TIER_LIVE == '1' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.route_check != true && inputs.feed_preflight != true))
     runs-on: ubuntu-latest
     timeout-minutes: 12
     permissions:
@@ -120,11 +177,34 @@ jobs:
           key: zeus-v6-tracker-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             zeus-v6-tracker-v1-
+      - name: Restore private delivery reservations
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/restore@v4
+        with:
+          path: data/telegram_delivery.json
+          key: zeus-v43-delivery-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            zeus-v43-delivery-v1-
+      - name: Restore NY ORB independent tracker state
+        uses: actions/cache/restore@v4
+        with:
+          path: data/ny_orb_state.json
+          key: zeus-ny-orb-v2-state-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            zeus-ny-orb-v2-state-v1-
+      - name: Verify restored simulation caches and private bot route
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.QUANT_PRIVATE_TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.QUANT_PRIVATE_TELEGRAM_CHAT_ID }}
+        run: python zeus_runtime_guard.py --route
       - name: Scan (no order execution)
         id: scan
         env:
           TWELVE_DATA_API_KEY: ${{ secrets.TWELVE_DATA_API_KEY || secrets.TWELVEDATA_API_KEY }}
-          ZEUS_ENABLE_PROXY: ${{ vars.ZEUS_ENABLE_PROXY }}
+          ZEUS_ENABLE_PROXY: '0'
+          ZEUS_FEED_HOLD: ${{ vars.ZEUS_FEED_HOLD }}
+          ZEUS_ORB_ENABLED: ${{ vars.ZEUS_ORB_ENABLED }}
+          ZEUS_ORB_INIT: ${{ vars.ZEUS_ORB_INIT }}
           ZEUS_REPLAY_CAPTURE: ${{ github.ref == 'refs/heads/main' && '1' || '0' }}
         run: python zeus_quant_engine.py --once > /dev/null
       - name: Save v6 setup tracker state
@@ -135,7 +215,13 @@ jobs:
             data/active_setups.json
             data/daily/
           key: zeus-v6-tracker-v1-${{ github.run_id }}-${{ github.run_attempt }}
-      - name: Private run artifact
+      - name: Save NY ORB independent tracker state
+        if: steps.scan.outcome == 'success' && hashFiles('data/ny_orb_state.json') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: data/ny_orb_state.json
+          key: zeus-ny-orb-v2-state-v1-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Research run artifact (public repo)
         uses: actions/upload-artifact@v4
         with:
           name: zeus-radar
@@ -161,23 +247,14 @@ jobs:
               print("|"+"|".join(str(x or "—").replace("|","/").replace("\n"," ") for x in (k,d.get("source"),d.get("data_mode"),d.get("action_gate"),v6,d.get("closed_at"),d.get("snapshot_image")))+"|")
           PY
 
-      - name: Restore private delivery reservations
-        if: github.ref == 'refs/heads/main'
-        uses: actions/cache/restore@v4
-        with:
-          path: data/telegram_delivery.json
-          key: zeus-v43-delivery-v1-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            zeus-v43-delivery-v1-
       - name: Plan Telegram events (no send)
         id: plan
         if: github.ref == 'refs/heads/main'
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.QUANT_PRIVATE_TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.QUANT_PRIVATE_TELEGRAM_CHAT_ID }}
-          BOOTSTRAP: ${{ github.event_name == 'push' && github.run_attempt == 1 }}
         run: |
-          if [ "$BOOTSTRAP" = "true" ]; then python zeus_notify.py plan --bootstrap; else python zeus_notify.py plan; fi
+          python zeus_notify.py plan
           python - <<'PY' >> "$GITHUB_OUTPUT"
           import json
           from pathlib import Path
@@ -203,37 +280,3 @@ jobs:
         env:
           ZEUS_SITE_SERVICE_TOKEN: ${{ secrets.ZEUS_SITE_SERVICE_TOKEN }}
         run: python zeus_site_publish.py
-
-      # Separate status channel: never alters existing setup/event delivery.
-      - name: Compute combined report hour
-        id: hourly
-        if: always() && !cancelled() && github.ref == 'refs/heads/main' && github.repository == 'toktoki203/zeus-xauusd-alert' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-        run: |
-          echo "key=zeus-hourly-v1-$(date -u +'%Y-%m-%d-%H')" >> "$GITHUB_OUTPUT"
-          mkdir -p /tmp/zeus-hourly-reservation
-      - name: Restore same-hour report reservation
-        id: hourly_restore
-        if: always() && !cancelled() && steps.hourly.outcome == 'success'
-        uses: actions/cache/restore@v4
-        with:
-          path: /tmp/zeus-hourly-reservation
-          key: ${{ steps.hourly.outputs.key }}
-      - name: Prepare one report per hour
-        id: hourly_prepare
-        if: always() && !cancelled() && steps.hourly_restore.outcome == 'success' && steps.hourly_restore.outputs.cache-hit != 'true'
-        run: date -u > /tmp/zeus-hourly-reservation/reserved
-      - name: Save hourly reservation before sending
-        id: hourly_reserve
-        if: always() && !cancelled() && steps.hourly_prepare.outcome == 'success'
-        uses: actions/cache/save@v4
-        with:
-          path: /tmp/zeus-hourly-reservation
-          key: ${{ steps.hourly.outputs.key }}
-      - name: Deliver combined hourly status
-        if: always() && !cancelled() && steps.hourly_reserve.outcome == 'success'
-        env:
-          SCAN_OK: ${{ steps.scan.outcome == 'success' }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.QUANT_PRIVATE_TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.QUANT_PRIVATE_TELEGRAM_CHAT_ID }}
-          ICT_ENDPOINT: ${{ secrets.ZEUS_ICT_STATUS_URL }}
-        run: python zeus_hourly_report.py
