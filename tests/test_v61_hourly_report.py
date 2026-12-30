@@ -8,7 +8,7 @@ T = NOW - timedelta(minutes=5)
 
 def good():
     return {"updated_at": NOW.isoformat(), "assets": {"BTCUSD": {
-        "source":"OKX BTC-USDT-SWAP perpetual (trade candles)", "data_mode":"LIVE_API",
+        "source":"Bitget BTCUSDT USDT-FUTURES perpetual (trade candles)", "data_mode":"LIVE_API",
         "closed_at":T.isoformat(), "stale":False, "price":49500.0,
         "v6_plan":{"version":"6.1","status":"WATCH",
                    "early_reversal":{"M15":"WAIT","M30":"WAIT"}}}}}
@@ -17,7 +17,7 @@ def test_hourly_report_includes_three_engines_and_wait():
     s=good()
     before=deepcopy(s)
     report=build_report({},s,NOW)
-    assert "ICT MASTER" in report and "QUANT 6.0" in report and "QUANT 6.1 · BTC-USDT-SWAP" in report
+    assert "ICT MASTER" in report and "QUANT 6.0" in report and "QUANT 6.1 · BTCUSDT" in report
     assert "49,500.00" not in report and "M15 27/12 08:15" in report
     assert report.count("Entry: —")==3 and report.count("TP1/2: — / —")==3
     assert "thực thi WAIT" in report and s==before
@@ -46,7 +46,7 @@ def test_watch_state_and_existing_tracker_not_new_order():
     s=good()
     d=s["assets"]["BTCUSD"]
     d["v6_plan"]["early_reversal"]["M30"]="MSS_FVG_CONFIRMED"
-    d["v6_active"]={"source_basis":"OKX:BTC-USDT-SWAP:TRADES","state":"PENDING","side":"SELL",
+    d["v6_active"]={"source_basis":"BITGET:USDT-FUTURES:BTCUSDT:TRADES","state":"PENDING","side":"SELL",
                     "entry":49600,"sl":50000,"tp1":49000,"tp2":48600}
     result="\n".join(btc_lines(s,NOW))
     assert "Xu hướng: WATCH" in result and "MSS/FVG · CHỜ RETEST" in result
@@ -58,7 +58,7 @@ def test_watch_state_and_existing_tracker_not_new_order():
 def test_current_btc_tracker_missing_tp2_stays_missing():
     s=good()
     d=s["assets"]["BTCUSD"]
-    d["v6_active"]={"source_basis":"OKX:BTC-USDT-SWAP:TRADES","state":"ACTIVE","side":"SELL",
+    d["v6_active"]={"source_basis":"BITGET:USDT-FUTURES:BTCUSDT:TRADES","state":"ACTIVE","side":"SELL",
                     "entry":49600,"sl":50000,"tp1":49000,"tp2":None}
     result="\n".join(btc_lines(s,NOW))
     assert "ĐÃ CHẠM ENTRY (mô phỏng)" in result

@@ -147,7 +147,7 @@ def brief_asset_line(sym,d,now):
     d=d if isinstance(d,dict) else {}
     title=display_symbol(sym)
     source=str(d.get("source") or "NO_FEED")
-    label="OKX perp" if sym=="BTCUSD" else source_label(sym)
+    label="Bitget perp" if sym=="BTCUSD" else source_label(sym)
     if sym=="XAUUSD":label+=" (không phải OANDA)"
     if d.get("data_mode")=="MARKET_CLOSED":
         return f"· {title}: Đóng phiên"

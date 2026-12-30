@@ -15,11 +15,14 @@ from zoneinfo import ZoneInfo
 CORE_SYMBOLS = ("XAUUSD", "BTCUSD", "USTEC", "USOIL")
 FOREX_SYMBOLS = ("EURUSD", "GBPUSD", "USDJPY")
 SYMBOLS = CORE_SYMBOLS + FOREX_SYMBOLS
-SYMBOL_ALIASES = {"NASDAQ": "USTEC", "NDX": "USTEC", "BTC-USDT-SWAP": "BTCUSD"}
+SYMBOL_ALIASES = {"NASDAQ": "USTEC", "NDX": "USTEC", "BTCUSDT": "BTCUSD"}
 TD = {"XAUUSD": "XAU/USD", "USTEC": "NDX", "USOIL": "WTI/USD",
       "EURUSD": "EUR/USD", "GBPUSD": "GBP/USD", "USDJPY": "USD/JPY"}
 OKX_BTC_SOURCE = "OKX BTC-USDT-SWAP perpetual (trade candles)"
-OKX_BTC_BASIS = "OKX:BTC-USDT-SWAP:TRADES"
+OKX_BTC_BASIS = "OKX:BTC-USDT-SWAP:TRADES"  # historical identity only
+BITGET_BTC_SOURCE = "Bitget BTCUSDT USDT-FUTURES perpetual (trade candles)"
+BITGET_BTC_BASIS = "BITGET:USDT-FUTURES:BTCUSDT:TRADES"
+BITGET_BTC_INSTRUMENT = "BITGET:USDT-FUTURES:BTCUSDT"
 NY = ZoneInfo("America/New_York")
 UTC = timezone.utc
 HOLIDAYS = frozenset({
@@ -36,14 +39,14 @@ def canonical_symbol(symbol):
     return SYMBOL_ALIASES.get(sym, sym)
 
 def display_symbol(symbol):
-    return {"BTCUSD": "BTC-USDT-SWAP", "USTEC": "NASDAQ/NDX",
+    return {"BTCUSD": "BTCUSDT (Bitget perp)", "USTEC": "NASDAQ/NDX",
             "USOIL": "USOIL/WTI-spot"}.get(symbol, symbol)
 
 def source_label(symbol):
-    return OKX_BTC_SOURCE if symbol == "BTCUSD" else "Twelve Data " + TD[symbol]
+    return BITGET_BTC_SOURCE if symbol == "BTCUSD" else "Twelve Data " + TD[symbol]
 
 def source_basis(symbol):
-    return OKX_BTC_BASIS if symbol == "BTCUSD" else "TWELVE_DATA:" + TD[symbol]
+    return BITGET_BTC_BASIS if symbol == "BTCUSD" else "TWELVE_DATA:" + TD[symbol]
 
 def _ny(now):
     if not isinstance(now, datetime) or now.tzinfo is None:
@@ -66,7 +69,7 @@ def market_status(symbol, now):
         raise ValueError("Unknown ZEUS symbol")
     local = _ny(now)
     if sym == "BTCUSD":
-        return "OPEN", "24/7 OKX perpetual"
+        return "OPEN", "24/7 Bitget BTCUSDT perpetual"
     if is_crypto_only(now):
         return "MARKET_CLOSED", "BTC-only weekend (NY Friday 17:00 – Sunday 17:00)"
     tod = local.time()

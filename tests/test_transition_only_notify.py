@@ -24,9 +24,9 @@ def test_new_setup_and_weekend_no_noncrypto_events():
     def asset(sym,source,mode,basis=None):
         setup={"id":sym+":BUY","symbol":sym,"side":"BUY","entry":100.,"sl":90.,"tp1":115.,"tp2":125.,"zone_tag":"FVG 50%","regime":"QUANTUM_EXPANSION","source_basis":basis}
         return {"source":source,"closed_at":weekend.isoformat(),"data_mode":mode,"stale":False,"v6_events":[{"event_id":setup["id"]+":NEW_SETUP","kind":"NEW_SETUP","symbol":sym,"closed_at":weekend.isoformat(),"event_setup":setup}],"v6_plan":{},"v6_active":setup}
-    s={"assets":{"XAUUSD":asset("XAUUSD","Twelve Data XAU/USD","ALTERNATE","TWELVE_DATA:XAU/USD"),"BTCUSD":asset("BTCUSD","OKX BTC-USDT-SWAP perpetual (trade candles)","LIVE_API","OKX:BTC-USDT-SWAP:TRADES")}}
+    s={"assets":{"XAUUSD":asset("XAUUSD","Twelve Data XAU/USD","ALTERNATE","TWELVE_DATA:XAU/USD"),"BTCUSD":asset("BTCUSD","Bitget BTCUSDT USDT-FUTURES perpetual (trade candles)","LIVE_API","BITGET:USDT-FUTURES:BTCUSDT:TRADES")}}
     o,_=make_plan(s,{},weekend)
-    assert len(o)==1 and "OKX BTC-USDT-SWAP perpetual" in o[0]["caption"] and "XAUUSD" not in o[0]["caption"]
+    assert len(o)==1 and "Bitget BTCUSDT USDT-FUTURES perpetual" in o[0]["caption"] and "XAUUSD" not in o[0]["caption"]
     s["assets"]["BTCUSD"]["v6_events"][0]["event_setup"]["source_basis"]="TWELVE_DATA:BTC/USD"
     assert make_plan(s,{},weekend)[0]==[]
 

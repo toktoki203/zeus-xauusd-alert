@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from zeus_market_policy import (CORE_SYMBOLS, FOREX_SYMBOLS, SYMBOLS, TD,
-                                OKX_BTC_SOURCE, OKX_BTC_BASIS,
+                                BITGET_BTC_SOURCE, BITGET_BTC_BASIS,
                                 source_label, market_status, is_crypto_only,
                                 research_bar_allowed, forex_window, fallback_status)
 from zeus_td_budget import TDBudget, TDQuotaBlocked
@@ -109,19 +109,19 @@ def env_patch(tmp_path):
     return patch.multiple(z,DATA=tmp_path,OUT=tmp_path,STATE_FILE=tmp_path/"state.json",AUDIT=tmp_path/"audit.jsonl")
 
 def test_weekend_never_requests_nor_computes_other_assets(tmp_path):
-    with env_patch(tmp_path), patch.object(z,"now",return_value=at("2026-12-26T08:00Z")), patch.object(z,"get_okx",side_effect=ValueError) as okx, patch.object(z,"get_twelve") as td, patch.object(z,"check_td_budget") as budget, patch.object(z,"get_proxy") as proxy, patch.object(z,"scan_one") as compute:
+    with env_patch(tmp_path), patch.object(z,"now",return_value=at("2026-12-26T08:00Z")), patch.object(z,"get_bitget",side_effect=ValueError) as okx, patch.object(z,"get_twelve") as td, patch.object(z,"check_td_budget") as budget, patch.object(z,"get_proxy") as proxy, patch.object(z,"scan_one") as compute:
         s=z.run_cycle()
     okx.assert_called_once(); td.assert_not_called(); budget.assert_not_called(); proxy.assert_not_called(); compute.assert_not_called()
     assert set(s["assets"])==set(CORE_SYMBOLS)
     assert all(s["assets"][sym]["data_mode"]=="MARKET_CLOSED" for sym in CORE_SYMBOLS if sym!="BTCUSD")
-    assert s["assets"]["BTCUSD"]["source"]==OKX_BTC_SOURCE
+    assert s["assets"]["BTCUSD"]["source"]==BITGET_BTC_SOURCE
     assert s["scan_policy"]["twelve_symbol_requests"]==0
 
 def test_quota_abort_no_yahoo_or_local_csv_fallback(tmp_path,monkeypatch):
     monkeypatch.setenv("ZEUS_ENABLE_PROXY","1")
     (tmp_path/"XAUUSD_M15.csv").write_text("not,provider,data")
     t=at("2026-12-30T15:00Z")
-    with env_patch(tmp_path), patch.object(z,"now",return_value=t), patch.object(z,"get_okx",side_effect=ValueError), patch.object(z,"check_td_budget",return_value=TDBudget(6,"QUOTA_OK")), patch.object(z,"get_twelve",side_effect=TDQuotaBlocked("rate limit")) as td, patch.object(z,"get_proxy") as proxy,patch.object(z,"load_csv") as csv:
+    with env_patch(tmp_path), patch.object(z,"now",return_value=t), patch.object(z,"get_bitget",side_effect=ValueError), patch.object(z,"check_td_budget",return_value=TDBudget(6,"QUOTA_OK")), patch.object(z,"get_twelve",side_effect=TDQuotaBlocked("rate limit")) as td, patch.object(z,"get_proxy") as proxy,patch.object(z,"load_csv") as csv:
         s=z.run_cycle()
     td.assert_called_once_with("XAUUSD",t); proxy.assert_not_called();csv.assert_not_called()
     assert s["assets"]["USTEC"]["data_mode"]=="QUOTA_BLOCKED"
@@ -153,7 +153,7 @@ def test_legacy_crypto_and_unlabelled_trackers_never_cross_source(tmp_path):
     legacy=[{"id":"td-1","state":"ACTIVE","source_basis":"TWELVE_DATA:BTC/USD"},
             {"id":"unknown","state":"PENDING"}]
     path=tmp_path/"active_setups.json";save_tracker_state({"BTCUSD":legacy},path)
-    snap=dict(source=OKX_BTC_SOURCE,data_mode="LIVE_API",stale=False,early_reversal={"M15":{"status":"WAIT"},"M30":{"status":"WAIT"}})
+    snap=dict(source=BITGET_BTC_SOURCE,data_mode="LIVE_API",stale=False,early_reversal={"M15":{"status":"WAIT"},"M30":{"status":"WAIT"}})
     with patch("zeus_v6_tactical.compute_v6_tactical",return_value={"status":"WATCH","verdict":"WAIT","setup_candidate":None}):
         attach_v6_plan(snap,f,"BTCUSD",f.index[-1].to_pydatetime(),data_dir=tmp_path)
     state=load_tracker_state(path)
@@ -190,13 +190,13 @@ def test_whole_cycle_forex_fallback_when_core_flat_and_ndx_closed(tmp_path):
     called=[]
     def fetch(sym,now):
         called.append(sym); return f
-    with env_patch(tmp_path), patch.object(z,"now",return_value=t),patch.object(z,"get_okx",return_value=f) as okx,patch.object(z,"check_td_budget",return_value=TDBudget(6,"QUOTA_OK")),patch.object(z,"get_twelve",side_effect=fetch),patch.object(z,"simulate",return_value=((1.,2.,3.),(1.,2.,3.))), patch("zeus_v6_tactical.compute_v6_tactical",return_value={"version":"6.0","status":"WATCH","verdict":"WAIT","setup_candidate":None}),patch("zeus_amd_forward.render_forward",return_value=True),patch("zeus_v61_snapshot.render_crypto_snapshot"),patch("zeus_visual_snapshot.render_distribution_card"),patch("zeus_visual_snapshot.render_4layer_structural_card"):
+    with env_patch(tmp_path), patch.object(z,"now",return_value=t),patch.object(z,"get_bitget",return_value=f) as okx,patch.object(z,"check_td_budget",return_value=TDBudget(6,"QUOTA_OK")),patch.object(z,"get_twelve",side_effect=fetch),patch.object(z,"simulate",return_value=((1.,2.,3.),(1.,2.,3.))), patch("zeus_v6_tactical.compute_v6_tactical",return_value={"version":"6.0","status":"WATCH","verdict":"WAIT","setup_candidate":None}),patch("zeus_amd_forward.render_forward",return_value=True),patch("zeus_v61_snapshot.render_crypto_snapshot"),patch("zeus_visual_snapshot.render_distribution_card"),patch("zeus_visual_snapshot.render_4layer_structural_card"):
         snap=z.run_cycle()
     assert called==["XAUUSD","USOIL",*FOREX_SYMBOLS], [(s,a.get("reason")) for s,a in snap["assets"].items()]
     okx.assert_called_once()
     assert snap["assets"]["USTEC"]["data_mode"]=="MARKET_CLOSED"
-    assert snap["assets"]["BTCUSD"]["source"]==OKX_BTC_SOURCE
-    assert snap["assets"]["BTCUSD"]["provenance"]["volume_basis"]=="OKX contracts"
+    assert snap["assets"]["BTCUSD"]["source"]==BITGET_BTC_SOURCE
+    assert snap["assets"]["BTCUSD"]["provenance"]["volume_basis"]=="Bitget BTC base trade volume"
     assert snap["scan_policy"]["forex_fallback"]=="CORE_FLAT"
     assert snap["scan_policy"]["twelve_symbol_requests"]==5
     assert not any(a.get("entry") is not None for a in snap["assets"].values())
@@ -206,7 +206,7 @@ def test_manual_explicit_symbol_no_tracker_write_and_no_fallback(tmp_path):
     f=bars(end="2026-12-30T14:45Z",n=640)
     tracker=tmp_path/"active_setups.json";tracker.write_text('{"XAUUSD":[{"id":"old","state":"ACTIVE"}]}')
     previous=tracker.read_bytes()
-    with env_patch(tmp_path),patch.object(z,"now",return_value=t),patch.object(z,"get_okx") as okx,patch.object(z,"check_td_budget",return_value=TDBudget(6,"QUOTA_OK")),patch.object(z,"get_twelve",return_value=f) as td,patch.object(z,"simulate",return_value=((1.,2.,3.),(1.,2.,3.))),patch("zeus_v6_tactical.compute_v6_tactical",return_value={"version":"6.0","status":"WATCH","verdict":"WAIT","setup_candidate":None}),patch("zeus_amd_forward.render_forward",return_value=True),patch("zeus_visual_snapshot.render_distribution_card"),patch("zeus_visual_snapshot.render_4layer_structural_card"):
+    with env_patch(tmp_path),patch.object(z,"now",return_value=t),patch.object(z,"get_bitget") as okx,patch.object(z,"check_td_budget",return_value=TDBudget(6,"QUOTA_OK")),patch.object(z,"get_twelve",return_value=f) as td,patch.object(z,"simulate",return_value=((1.,2.,3.),(1.,2.,3.))),patch("zeus_v6_tactical.compute_v6_tactical",return_value={"version":"6.0","status":"WATCH","verdict":"WAIT","setup_candidate":None}),patch("zeus_amd_forward.render_forward",return_value=True),patch("zeus_visual_snapshot.render_distribution_card"),patch("zeus_visual_snapshot.render_4layer_structural_card"):
         s=z.run_cycle(symbols=["XAUUSD"],persist_tracker=False)
     assert set(s["assets"])=={"XAUUSD"}
     td.assert_called_once_with("XAUUSD",t);okx.assert_not_called()
@@ -216,7 +216,7 @@ def test_manual_explicit_symbol_no_tracker_write_and_no_fallback(tmp_path):
 def test_operator_held_feed_does_not_call_provider(tmp_path,monkeypatch):
     monkeypatch.setenv("ZEUS_FEED_HOLD","BTCUSD,USOIL")
     t=at("2026-12-30T03:30Z")
-    with env_patch(tmp_path), patch.object(z,"now",return_value=t), patch.object(z,"get_okx") as okx, patch.object(z,"get_twelve") as td, patch.object(z,"check_td_budget") as budget:
+    with env_patch(tmp_path), patch.object(z,"now",return_value=t), patch.object(z,"get_bitget") as okx, patch.object(z,"get_twelve") as td, patch.object(z,"check_td_budget") as budget:
         s=z.run_cycle(symbols=("BTCUSD","USOIL"))
     okx.assert_not_called(); td.assert_not_called(); budget.assert_not_called()
     assert all(s["assets"][sym]["data_mode"]=="NO_FEED" for sym in ("BTCUSD","USOIL"))

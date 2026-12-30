@@ -13,9 +13,9 @@ on:
         type: boolean
         default: false
       feed_scope:
-        description: 'Feed preflight scope only (all or the two unverified sources)'
+        description: 'Feed preflight scope only (ready excludes held oil; btc_only for crypto warmup)'
         type: choice
-        options: [all, btc_oil]
+        options: [all, ready, btc_only, btc_oil]
         default: all
   workflow_call:
     secrets:
@@ -110,6 +110,10 @@ jobs:
         run: |
           if [ "$FEED_SCOPE" = "btc_oil" ]; then
             python zeus_feed_preflight.py --symbols BTCUSD USOIL
+          elif [ "$FEED_SCOPE" = "ready" ]; then
+            python zeus_feed_preflight.py --symbols XAUUSD BTCUSD USTEC EURUSD GBPUSD USDJPY
+          elif [ "$FEED_SCOPE" = "btc_only" ]; then
+            python zeus_feed_preflight.py --symbols BTCUSD
           else
             python zeus_feed_preflight.py
           fi

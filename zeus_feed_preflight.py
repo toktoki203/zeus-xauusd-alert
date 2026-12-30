@@ -64,7 +64,7 @@ def preflight(symbols=CORE_SYMBOLS + FOREX_SYMBOLS, *, clock=None):
             continue
         try:
             if sym == "BTCUSD":
-                frame = _silence_call(engine.get_okx, t)
+                frame = _silence_call(engine.get_bitget, t)
             else:
                 if budget is None:
                     budget = _silence_call(check_td_budget)
@@ -87,7 +87,12 @@ def preflight(symbols=CORE_SYMBOLS + FOREX_SYMBOLS, *, clock=None):
                     np.isfinite(frame.volume.to_numpy()).all() and
                     (frame.volume >= 0).all() and frame.volume.sum() > 0
                 )
-                row["volume"] = ("OKX_CONTRACTS" if sym == "BTCUSD" else "PROVIDER_REPORTED_UNVERIFIED_TYPE") if has_volume else "UNAVAILABLE_OR_INCOMPLETE"
+                row["volume"] = ("BITGET_BASE_BTC" if sym == "BTCUSD" else "PROVIDER_REPORTED_UNVERIFIED_TYPE") if has_volume else "UNAVAILABLE_OR_INCOMPLETE"
+                if sym=="BTCUSD":
+                    from zeus_bitget import evidence
+                    row["oi_status"]=evidence(frame)["status"]
+                    row["closed_bars"]=len(frame)
+                    row["quote_volume"]="BITGET_QUOTE_USDT" if "quote_volume" in frame and np.isfinite(frame.quote_volume.to_numpy()).all() and (frame.quote_volume>=0).all() else "UNAVAILABLE"
                 row["status"] = "FEED_OK" if has_volume or sym != "BTCUSD" else "VOLUME_INVALID"
         except TDQuotaBlocked:
             row["status"] = "QUOTA_BLOCKED"

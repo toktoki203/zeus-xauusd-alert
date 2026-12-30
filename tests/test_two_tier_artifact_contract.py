@@ -31,7 +31,7 @@ def test_expanded_replay_keeps_fresh_and_market_closed_distinct(tmp_path):
         assert list(csv.DictReader(f))[0]['volume']==''
 
 
-def test_legacy_site_projection_does_not_mutate_expanded_state(tmp_path):
+def test_expanded_site_projection_does_not_mutate_state(tmp_path):
     snapshot = {'schema_version':2,'engine_version':'review','updated_at':'2026-12-30T06:18:00Z','amd_phase':'A',
                 'assets':{'USTEC':{'action_gate':'WAIT','data_mode':'MARKET_CLOSED'},'BTCUSD':{'action_gate':'WAIT'},
                           'USOIL':{'action_gate':'WAIT'},'EURUSD':{'action_gate':'WAIT'}}}
@@ -39,10 +39,34 @@ def test_legacy_site_projection_does_not_mutate_expanded_state(tmp_path):
     state.write_text(json.dumps(snapshot))
     (tmp_path/'signal_history.jsonl').write_text('\n'.join(json.dumps({'symbol':s,'action_gate':'WAIT'}) for s in snapshot['assets']))
     body=json.loads(build_body(tmp_path,'123','a'*40))
-    assert set(body['snapshot']['assets'])=={'BTCUSD','USTEC'}
-    assert set(row['symbol'] for row in body['history'])=={'BTCUSD','USTEC'}
+    assert set(body['snapshot']['assets'])==set(snapshot['assets'])
+    assert set(row['symbol'] for row in body['history'])==set(snapshot['assets'])
     assert json.loads(state.read_text())==snapshot
     snapshot['assets']['UNKNOWN']={'action_gate':'WAIT'}
     state.write_text(json.dumps(snapshot))
     with pytest.raises(InvalidBundle):
         build_body(tmp_path,'123','a'*40)
+
+def test_site_budget_drops_optional_png_not_asset_or_evidence(tmp_path, monkeypatch):
+    import zeus_site_publish as publisher
+    import struct
+    # The validator only examines signature/IHDR dimensions/IEND; fixture is
+    # structural bytes for the cap test, not a rendered or published chart.
+    png = (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" +
+           struct.pack(">II",20,20) + bytes(100) + b"\x00\x00\x00\x00IEND\xaeB\x60\x82")
+    state={'schema_version':2,'engine_version':'test','updated_at':'2026-12-30T06:18:00Z',
+           'assets':{'XAUUSD':{'action_gate':'WAIT','snapshot_image':'snapshots/XAUUSD_amd_latest.png','profile_image':'snapshots/XAUUSD_profile.png'},'EURUSD':{'action_gate':'WAIT'}}}
+    (tmp_path/'snapshots').mkdir()
+    for filename in ('XAUUSD_amd_latest.png','XAUUSD_profile.png'):
+        (tmp_path/'snapshots'/filename).write_bytes(png)
+    (tmp_path/'zeus_radar_state.json').write_text(json.dumps(state))
+    (tmp_path/'signal_history.jsonl').write_text(json.dumps({'symbol':'EURUSD','action_gate':'WAIT'}))
+    full = publisher.build_body(tmp_path,'123','a'*40)
+    monkeypatch.setattr(publisher,'MAX_BODY',len(full)-100)
+    limited=json.loads(publisher.build_body(tmp_path,'123','a'*40))
+    assert set(limited['snapshot']['assets'])=={'XAUUSD','EURUSD'}
+    assert limited['snapshot']['assets']['XAUUSD']['snapshot_image'] is not None
+    assert limited['snapshot']['assets']['XAUUSD']['profile_image'] is None
+    assert 'XAUUSD' in limited['images'] and limited['cards']=={}
+    assert limited['history']==[{'symbol':'EURUSD','action_gate':'WAIT'}]
+    assert json.loads((tmp_path/'zeus_radar_state.json').read_text())==state

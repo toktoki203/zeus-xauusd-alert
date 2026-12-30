@@ -10,7 +10,7 @@ def snapshot(t,**overrides):
        amd_plan=dict(daily_open=3600.,asia_low=3580.,asia_high=3610.,asia_eq=3595.,asia_complete=True,
                      pdh=3630.,pdl=3567.,bias="NEUTRAL",amd_phase="M",plan_summary="Chờ sweep."))
     d.update(overrides)
-    btc=dict(d,source="OKX BTC-USDT-SWAP perpetual (trade candles)",data_mode="LIVE_API",snapshot_image="snapshots/BTCUSD_amd_latest.png")
+    btc=dict(d,source="Bitget BTCUSDT USDT-FUTURES perpetual (trade candles)",data_mode="LIVE_API",snapshot_image="snapshots/BTCUSD_amd_latest.png")
     return {"assets":{"XAUUSD":d,"BTCUSD":btc}}
 
 def test_london_no_hourly_wait():
@@ -25,7 +25,7 @@ def test_fixed_brief_grace_reservation_and_second_slot():
     t=stamp("2026-12-23T07:30Z")
     a,r=make_plan(snapshot(t),{},t)
     assert len(a)==1 and "Đầu phiên Âu" in a[0]["caption"]
-    assert "Twelve Data XAU/USD" in a[0]["caption"] and "OKX perp" in a[0]["caption"]
+    assert "Twelve Data XAU/USD" in a[0]["caption"] and "Bitget perp" in a[0]["caption"]
     assert a[0]["image"]=="snapshots/XAUUSD_amd_latest.png"
     assert make_plan(snapshot(t+timedelta(minutes=29)),r,t+timedelta(minutes=29))[0]==[]
     assert make_plan(snapshot(t+timedelta(hours=1)),{},t+timedelta(hours=1))[0]==[]
@@ -50,7 +50,7 @@ def test_session_context_windows_dst_and_weekend():
 def test_weekend_only_one_btc_morning_brief():
     t=stamp("2026-12-26T01:00Z")
     a,r=make_plan(snapshot(t),{},t)
-    assert len(a)==1 and "BTC-USDT-SWAP" in a[0]["caption"]
+    assert len(a)==1 and "BTCUSDT" in a[0]["caption"]
     assert all(s not in a[0]["caption"] for s in ("XAUUSD","NASDAQ","USTEC","USOIL","EURUSD","GBPUSD","USDJPY"))
     assert a[0]["image"]=="snapshots/BTCUSD_amd_latest.png"
     later=t+timedelta(minutes=30)

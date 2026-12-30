@@ -29,7 +29,10 @@ def capture_frame(f,d,sym,root,*,captured_at,run_id,sha):
     manifest={"schema_version":1,"symbol":sym,"source":d.get("source"),"data_mode":d.get("data_mode"),
               "timestamp_kind":"close","timeframe":"M15","captured_at":captured_at,"closed_at":d.get("closed_at"),
               "run_id":str(run_id),"git_sha":sha,"rows":len(f),"file":csvname,
-              "sha256":hashlib.sha256(payload).hexdigest(),"volume_basis":(d.get("provenance") or {}).get("volume_basis")}
+              "sha256":hashlib.sha256(payload).hexdigest(),"volume_basis":(d.get("provenance") or {}).get("volume_basis"),
+              "source_basis":d.get("source_basis"),"quote_volume_basis":(d.get("provenance") or {}).get("quote_volume_basis"),
+              "oi_basis":(d.get("provenance") or {}).get("oi_basis"),
+              "oi_observed_at":f.attrs.get("oi_observed_at"),"oi_causal_entry_feature":False}
     raw=root/csvname
     for target,data in ((raw,payload),(meta,canonical(manifest).encode())):
         tmp=target.with_suffix(target.suffix+".tmp"); tmp.write_bytes(data); tmp.replace(target)
@@ -83,7 +86,9 @@ def collect(paths,day,out):
                     for x in raw:
                         inputs.append({"run_id":run,"symbol":sym,"source":m["source"],"git_sha":m.get("git_sha"),
                                        "captured_at":m.get("captured_at"),"timestamp_kind":"close",
-                                       "manifest_sha256":m["sha256"],**{k:x.get(k) for k in ("timestamp","open","high","low","close","volume")}})
+                                       "manifest_sha256":m["sha256"],"source_basis":m.get("source_basis"),
+                                       "oi_observed_at":m.get("oi_observed_at"),"oi_causal_entry_feature":False,
+                                       **{k:x.get(k) for k in ("timestamp","open","high","low","close","volume","quote_volume","oi_base","oi_quote")}})
                     n_input=len(raw); input_status="VERIFIED_ARTIFACT_HASH"
                 except (ValueError,KeyError,TypeError,UnicodeError,json.JSONDecodeError):
                     if any(n.endswith(sym+"_input.json") or n.endswith(sym+"_input.csv") for n in z.namelist()):
@@ -104,7 +109,7 @@ def collect(paths,day,out):
     setupcols=list(setup_fields({},"candidate_"))+list(setup_fields({},"tracked_"))
     output(out/f"QUANT_DECISIONS_{day}.csv",df+setupcols,decisions)
     output(out/f"QUANT_EVENTS_{day}.csv",["run_id","observed_utc","symbol","source","event_id","kind","event_json","execution_basis"],events)
-    output(out/f"QUANT_INPUTS_{day}.csv",["run_id","symbol","source","git_sha","captured_at","timestamp_kind","manifest_sha256","timestamp","open","high","low","close","volume"],inputs)
+    output(out/f"QUANT_INPUTS_{day}.csv",["run_id","symbol","source","git_sha","captured_at","timestamp_kind","manifest_sha256","source_basis","oi_observed_at","oi_causal_entry_feature","timestamp","open","high","low","close","volume","quote_volume","oi_base","oi_quote"],inputs)
     output(out/f"QUANT_DAILY_{day}.csv",["run_id","symbol","observed_utc","decision","model_status","input_rows","input_status"],status)
     return {"runs":len(seen_runs),"decisions":len(decisions),"events":len(events),"input_rows":len(inputs)}
 if __name__=="__main__":

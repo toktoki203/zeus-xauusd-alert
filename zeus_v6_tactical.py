@@ -261,8 +261,8 @@ def attach_v6_plan(
     Preserves all frozen v4.3 top-level schema fields intact.
     """
     v6 = compute_v6_tactical(f, d, sym, t)
-    from zeus_market_policy import OKX_BTC_SOURCE, OKX_BTC_BASIS, source_label, source_basis, FOREX_SYMBOLS
-    exact_crypto=sym=="BTCUSD" and d.get("source")==OKX_BTC_SOURCE and d.get("data_mode")=="LIVE_API"
+    from zeus_market_policy import BITGET_BTC_SOURCE, BITGET_BTC_BASIS, source_label, source_basis, FOREX_SYMBOLS
+    exact_crypto=sym=="BTCUSD" and d.get("source")==BITGET_BTC_SOURCE and d.get("data_mode")=="LIVE_API"
     exact_td=sym in ("XAUUSD","USTEC") and d.get("source")==source_label(sym) and d.get("data_mode")=="ALTERNATE"
     early=d.get("early_reversal") if exact_crypto else None
     if exact_crypto:
@@ -270,7 +270,7 @@ def attach_v6_plan(
         candidate=v6.get("setup_candidate")
         if candidate:
             if d.get("stale") or not all(x.get("status") for x in stages) or any(x.get("status")=="NO_VOLUME_OR_WARMUP" for x in stages):
-                v6.update(status="FILTERED_WAIT",setup=None,setup_candidate=None,block_reason="OKX_VOLUME_UNAVAILABLE_OR_WARMUP")
+                v6.update(status="FILTERED_WAIT",setup=None,setup_candidate=None,block_reason="BITGET_VOLUME_UNAVAILABLE_OR_WARMUP")
             elif candidate["side"]=="BUY" and any(x.get("veto_long") for x in stages):
                 v6.update(status="FILTERED_WAIT",setup=None,setup_candidate=None,block_reason="EARLY_TRAP_VETO_LONG")
             elif candidate["side"]=="SELL" and any(x.get("veto_long") or x.get("status")=="PUMP_FAIL" for x in stages):
@@ -278,8 +278,8 @@ def attach_v6_plan(
             elif (candidate.get("mc_ev_eff_r", -1) < 0.10 or (candidate.get("mc_lcb_95_r") or 0) <= 0 or candidate["rr_net"] < 2.0 or candidate["cost_usd"] / max(candidate["risk"], 1e-9) > 0.15):
                 v6.update(status="FILTERED_WAIT",setup=None,setup_candidate=None,block_reason="BTC_RESEARCH_COST_EV_GATE")
             else:
-                candidate["source_basis"]=OKX_BTC_BASIS
-                candidate["id"]+=":OKX_SWAP"
+                candidate["source_basis"]=BITGET_BTC_BASIS
+                candidate["id"]+=":BITGET_PERP"
         v6["early_reversal"]={tf:x.get("status") for tf,x in zip(("M15","M30"),stages)}
     elif sym=="BTCUSD":
         v6.update(status="FILTERED_WAIT",setup=None,setup_candidate=None,block_reason="UNVERIFIED_CRYPTO_SOURCE")
@@ -364,8 +364,12 @@ def attach_v6_plan(
                 if ev.get("top") is not None:detail+=f"\nZone {_px(ev.get('bottom'))}–{_px(ev.get('top'))}"
                 if ev.get("fvg_high") is not None:detail+=f"\nFVG {_px(ev.get('fvg_low'))}–{_px(ev.get('fvg_high'))}"
                 if ev.get("pattern"):detail+=" · "+str(ev["pattern"])
-                detail+="\nOI: không có nguồn xác minh · chỉ OKX trade OHLCV (volume contract)"
-                events.append(dict(event_id=f"OKX_SWAP:{tf}:{ev['closed_at']}:{kind}",symbol=sym,kind="EARLY_REVERSAL",
+                oi=ev.get("oi_evidence") or {}
+                if oi.get("status")=="ALIGNED":
+                    detail+="\nOI cùng nến: ngữ cảnh thay đổi vị thế; không chứng minh volume giả"
+                else:
+                    detail+="\nOI: thiếu mẫu cùng thời điểm; không xác nhận volume giả"
+                events.append(dict(event_id=f"BITGET_PERP:{tf}:{ev['closed_at']}:{kind}",symbol=sym,kind="EARLY_REVERSAL",
                     tf=tf,closed_at=ev["closed_at"],text=label+"\n"+detail+"\nWATCH nghiên cứu; không phải lệnh, không chứng minh volume giả."))
 
     d["v6_active"] = _clean_json(active_for_sym)

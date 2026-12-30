@@ -16,14 +16,14 @@ OUT = Path(os.getenv("ZEUS_OUTPUT_DIR", ROOT / "docs"))
 STATE_FILE = OUT / "zeus_radar_state.json"
 GAMMA_FILE = DATA / "gamma_levels.json"
 AUDIT = OUT / "signal_history.jsonl"
-from zeus_market_policy import (CORE_SYMBOLS, FOREX_SYMBOLS, SYMBOLS, TD, OKX_BTC_SOURCE,
-                                OKX_BTC_BASIS, source_label, source_basis, market_status,
+from zeus_market_policy import (CORE_SYMBOLS, FOREX_SYMBOLS, SYMBOLS, TD, BITGET_BTC_SOURCE,
+                                BITGET_BTC_BASIS, BITGET_BTC_INSTRUMENT, source_label, source_basis, market_status,
                                 fallback_status, canonical_symbol, display_symbol, _tracker_active,
                                 final_close, research_bar_allowed)
 from zeus_td_budget import check_td_budget, TDQuotaBlocked
 # Legacy constants are kept as explicit non-current source identifiers only,
 # not selectable feeds. Existing Twelve Data spot setups must never be
-# evaluated with the OKX perpetual price/volume sequence.
+# evaluated with the Bitget perpetual price/volume sequence.
 TD_BTC_SOURCE = "Twelve Data BTC/USD spot (không phải perp)"
 TD_BTC_BASIS = "TWELVE_DATA:BTC/USD"
 SOURCES = {sym:source_label(sym) for sym in SYMBOLS}
@@ -123,7 +123,8 @@ def load_csv(raw, symbol=None):
     if any(c not in f for c in cols): raise ValueError("CSV cần timestamp,open,high,low,close.")
     # Metadata is declarative, never independent source verification.
     if symbol=="BTCUSD":
-        for col, expected in (("instrument","BTC-USDT-SWAP"), ("price_basis","TRADES"), ("venue","OKX")):
+        new_venue = "venue" in f and f["venue"].astype(str).str.strip().str.upper().eq("BITGET").all()
+        for col, expected in (("instrument","BTCUSDT" if new_venue else "BTC-USDT-SWAP"), ("price_basis","TRADES"), ("venue","BITGET" if new_venue else "OKX")):
             if col in f and not f[col].astype(str).str.strip().str.upper().eq(expected).all():
                 raise ValueError(f"CSV BTC: {col} phải là {expected}.")
     opens = False
@@ -163,6 +164,8 @@ def validate(f):
         raise ValueError("OHLC không hợp lệ hoặc nến không căn theo M15.")
     return f.tail(4000)
 
+# Retired historical diagnostic adapter. No automated/manual scanner or
+# preflight invokes OKX. Kept temporarily for provenance migration regression.
 def _okx_page(path, **params):
     from urllib.error import HTTPError, URLError
     from zeus_feed_errors import FeedFailure, provider_failure
@@ -228,6 +231,13 @@ def get_okx(t=None):
     if (np.diff(f.index.asi8)!=900*10**9).any():
         raise FeedFailure("CANDLE_GAPS",stage="VALIDATION")
     return f
+
+def get_bitget(t=None):
+    from zeus_bitget import candles, attach_oi
+    t=t or now()
+    f=candles(t)
+    return attach_oi(f,t)
+
 
 def aggregate(f,n,anchor_h=0):
     # Complete H1/H4 only; bucket labels represent close, never the opening time.
@@ -536,7 +546,7 @@ def _inactive(sym, reason, mode, *, closed_at=None):
     if closed_at is not None: result["closed_at"]=closed_at
     return result
 
-def run_cycle(*,uploads=None,live_okx=True,force_briefing=False,offline=False,symbols=None,persist_tracker=True):
+def run_cycle(*,uploads=None,live_bitget=True,force_briefing=False,offline=False,symbols=None,persist_tracker=True):
     if uploads and not offline: raise ValueError("CSV chỉ được dùng với offline=True.")
     if not _LOCK.acquire(blocking=False): raise RuntimeError("Một lượt quét đang chạy.")
     try:
@@ -568,8 +578,8 @@ def run_cycle(*,uploads=None,live_okx=True,force_briefing=False,offline=False,sy
                     elif (DATA/(sym+"_M15.csv")).exists(): f=load_csv((DATA/(sym+"_M15.csv")).read_bytes(),sym); source="CSV chưa xác minh"
                     else: raise ValueError("Không có CSV offline")
                 elif sym=="BTCUSD":
-                    if not live_okx: return _inactive(sym,"OKX disabled; no alternate price feed","NO_FEED")
-                    f=get_okx(t); source=OKX_BTC_SOURCE; mode="LIVE_API"
+                    if not live_bitget: return _inactive(sym,"Bitget disabled; no alternate price feed","NO_FEED")
+                    f=get_bitget(t); source=BITGET_BTC_SOURCE; mode="LIVE_API"
                 else:
                     if budget is None: budget=check_td_budget()
                     budget.consume()
@@ -594,8 +604,9 @@ def run_cycle(*,uploads=None,live_okx=True,force_briefing=False,offline=False,sy
                 if mode!="LIVE_API":
                     d.update(action_gate="WAIT",reason="Nguồn nghiên cứu / CSV không xác nhận lệnh trên venue chuẩn.",pre_expansion=False)
                 # Gamma values are valid only for the exact series and price units.
-                if mode!="LIVE_API" or d.get("gamma_instrument")!="BTC-USDT-SWAP" or d.get("gamma_stale") is not False:
-                    d.update(gex_regime="N/A · chưa khớp nguồn",gamma_flip=None,call_wall=None,put_wall=None,gamma_wall_guard="UNVERIFIED")
+                if mode!="LIVE_API" or d.get("gamma_instrument")!=BITGET_BTC_INSTRUMENT or d.get("gamma_stale") is not False:
+                    d.update(gex_regime="N/A · chưa khớp nguồn",gamma_flip=None,call_wall=None,put_wall=None,gamma_wall_guard="UNVERIFIED",
+                             gamma_source=None,gamma_as_of=None,gamma_instrument=None,gamma_stale=None)
                 from zeus_amd_plan import build_amd_plan
                 from zeus_diagnostics import build_diagnostics
                 d["amd_plan"]=build_amd_plan(f,d,sym)
@@ -612,21 +623,27 @@ def run_cycle(*,uploads=None,live_okx=True,force_briefing=False,offline=False,sy
                 htf_bounds=pd.DataFrame(bounds,columns=["timestamp","htf_low","htf_high"]).set_index("timestamp") if bounds else None
                 d.update(build_diagnostics(f,htf_bounds=htf_bounds))
                 from zeus_options import load_surface
-                instrument="BTC-USDT-SWAP" if mode=="LIVE_API" else TD[sym] if mode=="ALTERNATE" else "UNVERIFIED_CSV"
+                instrument=BITGET_BTC_INSTRUMENT if mode=="LIVE_API" else TD[sym] if mode=="ALTERNATE" else "UNVERIFIED_CSV"
                 d["vol_surface"].update(load_surface(DATA/"options_surface.json",sym,instrument,now()))
                 d["provenance"]={"ohlcv_feed":source,"mode":mode,"closed_at":d["closed_at"],"price_basis":"trade candles" if mode=="LIVE_API" else "provider OHLC; not execution venue",
-                    "volume_basis":"OKX contracts" if mode=="LIVE_API" else "provider-reported; volume type unverified" if "volume" in f and f.volume.notna().any() else "UNAVAILABLE",
+                    "volume_basis":"Bitget BTC base trade volume" if mode=="LIVE_API" else "provider-reported; volume type unverified" if "volume" in f and f.volume.notna().any() else "UNAVAILABLE",
                     "options_gamma":d.get("gex_regime"),"options_surface_sabr":d["vol_surface"]["options_surface_status"],"liquidity_heatmap":"STRUCTURAL_OHLC_POOL (not L2 DOM)"}
                 d["gate_checks"]=gate_checks(d)
                 criteria={"source":"Exact execution venue + independent validation","fresh":"Closed bar age <= 20m","rk":">= 1.25","wkb":">=90% independently calibrated","rr":">=3.0 after costs","ev":">=+0.25R","stress":"Positive same-feed OOS stress LCB","guard":"CLEAR","gamma":"Verified instrument + wall clearance","side":"Aligned scattering regime"}
                 values={"source":d["execution_source_verified"],"fresh":d["age_minutes"],"rk":d["r_k"],"wkb":d.get("wkb_reject_pct"),"rr":d.get("rr_net"),"ev":d.get("ev_eff"),"stress":d.get("stress_lcb"),"guard":d.get("v43_guard"),"gamma":d.get("gamma_wall_guard"),"side":d.get("side")}
                 d["rule_matrix"]=[{"rule":k,"status":"PASS" if ok else "BLOCK","value":values[k],"threshold":criteria[k]} for k,ok in d["gate_checks"].items()]
                 d["rule_matrix"].append({"rule":"HTF EQ chop","status":"BLOCK" if d["amd_plan"]["in_eq_chop"] else "UNVERIFIED" if d["amd_plan"]["htf_pos_pct"] is None else "CONTEXT","value":d["amd_plan"]["htf_zone"]})
-                if sym=="BTCUSD" and source==OKX_BTC_SOURCE:
+                if sym=="BTCUSD" and source==BITGET_BTC_SOURCE:
                     from zeus_v61_reversal import early_context
                     d["early_reversal"]=early_context(f)
                     d["snapshot_timeframe"]="M30"
-                    d["open_interest"]={"status":"UNAVAILABLE","reason":"OKX trade candles only; no verified OI requested"}
+                    from zeus_bitget import evidence
+                    d["open_interest"]=evidence(f)
+                    d["provenance"]["quote_volume_basis"]="Bitget USDT quote turnover" if "quote_volume" in f else "UNAVAILABLE"
+                    d["provenance"]["oi_basis"]="Bitget period-end OI (base BTC, quote USDT notional); exact close alignment, historical availability unverified"
+                    for tf,minutes in (("M15",15),("M30",30)):
+                        for event in d["early_reversal"][tf].get("events",[]):
+                            event["oi_evidence"]=evidence(f,event["closed_at"],minutes)
                 from zeus_v6_tactical import attach_v6_plan
                 orb_block=False
                 if sym=="XAUUSD" and can_track and os.getenv("ZEUS_ORB_ENABLED")=="1":
@@ -640,8 +657,9 @@ def run_cycle(*,uploads=None,live_okx=True,force_briefing=False,offline=False,sy
                 attach_v6_plan(d, f, sym, t, data_dir=DATA, offline=not can_track,block_new=orb_block)
                 if not can_track and not offline and prior_tracker is None:
                     d["tracker_warning"]="TRACKER_STATE_INVALID; no lifecycle mutation"
-                # Independent private evidence capture; failure cannot change signal decisions.
-                if not offline and os.getenv("ZEUS_REPLAY_CAPTURE") == "1":
+                # Existing authorized replay scope only; Actions artifacts are public. Never
+                # add new Bitget/FX/oil raw bars to public artifacts. Decisions remain logged.
+                if not offline and os.getenv("ZEUS_REPLAY_CAPTURE") == "1" and sym in ("XAUUSD","USTEC"):
                     try:
                         from zeus_replay_audit import capture_frame
                         capture_frame(f, d, sym, DATA / "replay_run", captured_at=now().isoformat(),
@@ -654,7 +672,7 @@ def run_cycle(*,uploads=None,live_okx=True,force_briefing=False,offline=False,sy
                     try:
                         from zeus_amd_forward import render_forward
                         dest=OUT/"snapshots"/(sym+"_amd_latest.png")
-                        if sym=="BTCUSD" and source==OKX_BTC_SOURCE:
+                        if sym=="BTCUSD" and source==BITGET_BTC_SOURCE:
                             if d.get("stale"):
                                 raise ValueError("Stale BTC candle")
                             from zeus_v61_snapshot import render_crypto_snapshot

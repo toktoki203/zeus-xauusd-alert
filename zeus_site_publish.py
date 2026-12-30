@@ -9,9 +9,8 @@ REPO = "toktoki203/zeus-xauusd-alert"
 MAX_BODY = 4 * 1024 * 1024
 MAX_PNG = 1_179_630
 from zeus_market_policy import SYMBOLS
-# The deployed Site ingest v2 has a legacy 3-asset contract. Full expanded scan
-# remains in the run artifact and local dashboard, never mislabel extra assets.
-SITE_V2_SYMBOLS = ("XAUUSD", "BTCUSD", "USTEC")
+# The private ZEUS Hub uses schema v2 with the exact seven canonical asset keys.
+# Preserve all asset metadata; optional PNGs are budgeted separately.
 PNG_FIELDS = {"snapshot_image": "amd_latest", "distribution_image": "distribution", "profile_image": "profile"}
 
 class InvalidBundle(ValueError): pass
@@ -48,16 +47,25 @@ def build_body(docs, run_id, commit):
     assets = snapshot.get("assets")
     if snapshot.get("schema_version") != 2 or not isinstance(assets, dict) or not assets or set(assets) - set(SYMBOLS):
         raise InvalidBundle("unsupported snapshot")
-    # Keep the deployed ingest contract while expanded assets remain in full local/replay state.
-    # Never change or truncate the authoritative scanner output on disk.
-    assets = {symbol: asset for symbol, asset in assets.items() if symbol in SITE_V2_SYMBOLS}
-    if not assets:
-        raise InvalidBundle("no legacy Site assets")
+    # Keep the canonical expanded state and run-scoped history. Copy locally so
+    # optional image omission cannot alter the authoritative scanner artifact.
     snapshot = {k: snapshot[k] for k in ("schema_version", "engine_version", "updated_at", "amd_phase") if k in snapshot}
-    snapshot["assets"] = assets
-    history = [row for row in history if isinstance(row, dict) and row.get("symbol") in SITE_V2_SYMBOLS]
+    snapshot["assets"] = {symbol: dict(asset) for symbol, asset in assets.items() if isinstance(asset, dict)}
+    if len(snapshot["assets"]) != len(assets):
+        raise InvalidBundle("invalid asset")
+    history = [row for row in history if isinstance(row, dict) and row.get("symbol") in SYMBOLS]
     images, cards = {}, {}
-    for symbol, asset in assets.items():
+    payload = {"snapshot": snapshot, "history": history, "images": images, "cards": cards,
+            "source": {"run_id": int(run_id), "commit": commit,
+                "url": f"https://github.com/{REPO}/actions/runs/{run_id}",
+                "artifact_created_at": snapshot["updated_at"], "history_scope": "PER_RUN_ONLY"}}
+    def encoded():
+        return json.dumps(payload, allow_nan=False, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+    # Full snapshots and numeric evidence are mandatory; only visual PNGs can be
+    # omitted when the private ingest body budget would be exceeded.
+    chart_refs = {}
+    for symbol, asset in snapshot["assets"].items():
         for field, kind in PNG_FIELDS.items():
             ref = asset.get(field)
             if ref is None:
@@ -65,18 +73,34 @@ def build_body(docs, run_id, commit):
             fname = f"{symbol}_{kind}.png"
             if ref != f"snapshots/{fname}":
                 raise InvalidBundle("unexpected chart reference")
-            image = png_data(docs / "snapshots" / fname)
+            chart_refs[(symbol, field)] = (ref, png_data(docs / "snapshots" / fname))
+            asset[field] = None
+    body = encoded()
+    if len(body) > MAX_BODY:
+        raise InvalidBundle("mandatory bundle size limit")
+    # Prioritize each asset's AMD snapshot before diagnostic distribution/profile.
+    for field, kind in PNG_FIELDS.items():
+        for symbol in SYMBOLS:
+            if (symbol, field) not in chart_refs:
+                continue
+            ref, image = chart_refs[(symbol, field)]
+            asset = snapshot["assets"][symbol]
+            asset[field] = ref
             if kind == "amd_latest":
                 images[symbol] = image
             else:
                 cards.setdefault(symbol, {})[kind] = image
-    body = json.dumps({"snapshot": snapshot, "history": history, "images": images, "cards": cards,
-            "source": {"run_id": int(run_id), "commit": commit,
-                "url": f"https://github.com/{REPO}/actions/runs/{run_id}",
-                "artifact_created_at": snapshot["updated_at"], "history_scope": "PER_RUN_ONLY"}},
-        allow_nan=False, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    if len(body) > MAX_BODY:
-        raise InvalidBundle("bundle size limit")
+            proposed = encoded()
+            if len(proposed) <= MAX_BODY:
+                body = proposed
+            else:
+                asset[field] = None
+                if kind == "amd_latest":
+                    del images[symbol]
+                else:
+                    del cards[symbol][kind]
+                    if not cards[symbol]:
+                        del cards[symbol]
     return body
 
 def publish(body, token, opener=None):

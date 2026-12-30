@@ -9,7 +9,7 @@ import pathlib
 import time
 import urllib.request
 import uuid
-from zeus_market_policy import OKX_BTC_SOURCE, OKX_BTC_BASIS
+from zeus_market_policy import BITGET_BTC_SOURCE, BITGET_BTC_BASIS
 
 UTC = dt.timezone.utc
 VN = dt.timezone(dt.timedelta(hours=7))
@@ -108,13 +108,13 @@ def btc_lines(s, now):
     d = (s.get("assets") or {}).get("BTCUSD") or {}
     t = stamp(d.get("closed_at"))
     plan = d.get("v6_plan") or {}
-    title = "🔶 QUANT 6.1 · BTC-USDT-SWAP"
-    if (d.get("source") != OKX_BTC_SOURCE
+    title = "🔶 QUANT 6.1 · BTCUSDT"
+    if (d.get("source") != BITGET_BTC_SOURCE
         or d.get("data_mode") != "LIVE_API" or plan.get("version") != "6.1"
         or d.get("stale") is not False or not fresh(t, now, 45)
         or not fresh(stamp(s.get("updated_at")), now, 45)
         or not finite(d.get("price"))):
-        return [title+" · M15/M30 · OKX perp", *five_fields("⚪ WAIT", "Không có nến mới hợp lệ; không dùng nguồn thay thế")]
+        return [title+" · M15/M30 · Bitget perp", *five_fields("⚪ WAIT", "Không có nến mới hợp lệ; không dùng nguồn thay thế")]
     early = plan.get("early_reversal") or {}
     m15, m30 = early.get("M15"), early.get("M30")
     no_volume = not m15 or not m30 or "NO_VOLUME_OR_WARMUP" in (m15, m30)
@@ -127,7 +127,7 @@ def btc_lines(s, now):
                 "BUY (mô phỏng)" if status == "SIGNAL_BUY" else
                 "SELL (mô phỏng)" if status == "SIGNAL_SELL" else
                 "WATCH" if any(x in labels and x not in ("WAIT","NO_VOLUME_OR_WARMUP") for x in (m15,m30)) else "WAIT")
-    reasons = {"OKX_VOLUME_UNAVAILABLE":"Thiếu volume đủ điều kiện",
+    reasons = {"BITGET_VOLUME_UNAVAILABLE":"Thiếu volume đủ điều kiện",
                "EARLY_TRAP_VETO_LONG":"Cảnh báo bẫy tăng: chặn Long",
                "WAIT_MSS_FVG":"Chờ MSS/FVG xác nhận",
                "BTC_RESEARCH_COST_EV_GATE":"Chưa đạt kiểm định R:R / chi phí / EV"}
@@ -139,13 +139,13 @@ def btc_lines(s, now):
     active = d.get("v6_active") or {}
     fields={}
     # A current-feed tracker (not a fresh signal) can still be reported distinctly.
-    if active.get("source_basis") == OKX_BTC_BASIS and active.get("state") in ("PENDING","ACTIVE","SWING_HOLD"):
+    if active.get("source_basis") == BITGET_BTC_BASIS and active.get("state") in ("PENDING","ACTIVE","SWING_HOLD"):
         values = [active.get(k) for k in ("entry","sl","tp1")]
         if all(finite(x) for x in values) and active.get("side") in ("BUY","SELL"):
             tracked={"PENDING":"CHỜ GIÁ VỀ ENTRY","ACTIVE":"ĐÃ CHẠM ENTRY","SWING_HOLD":"THEO DÕI SWING"}[active["state"]]
             research+=f" · {active['side']} {tracked} (mô phỏng)"
             fields={k:active.get(k) for k in ("entry","sl","tp1","tp2")}
-    return [f"{title} · M15 {at(t)}/ảnh M30 · OKX perp",
+    return [f"{title} · M15 {at(t)}/ảnh M30 · Bitget perp",
             *five_fields(research+" · thực thi WAIT",reason+" · không phải lệnh broker",**fields)]
 
 
@@ -163,9 +163,9 @@ def telegram_call(token, method, body):
     return response["result"]
 
 def btc_photo(s, now, docs=pathlib.Path("docs")):
-    """Only use this run's successfully rendered OKX M30 perpetual snapshot."""
+    """Only use this run's successfully rendered Bitget M30 perpetual snapshot."""
     d = (s.get("assets") or {}).get("BTCUSD") or {}
-    if (d.get("source") != OKX_BTC_SOURCE
+    if (d.get("source") != BITGET_BTC_SOURCE
         or d.get("data_mode") != "LIVE_API" or d.get("stale") is not False
         or not fresh(stamp(d.get("closed_at")), now, 45)
         or not fresh(stamp(s.get("updated_at")), now, 45)
@@ -210,16 +210,16 @@ def deliver_hourly(token, chat, bot, report, image):
         response = telegram_photo(token,chat,image,report)
         message_id = checked_id(response,chat,bot)
         print("ZEUS_HOURLY_ACK message_id="+str(message_id))
-        print("ZEUS_V61_HOURLY_SECTION_ACK BTC-USDT-SWAP")
+        print("ZEUS_V61_HOURLY_SECTION_ACK BTCUSDT")
         print("ZEUS_V61_HOURLY_PHOTO_ACK message_id="+str(message_id))
         return
     response = telegram_call(token,"sendMessage",{"chat_id":chat,"text":report})
     message_id = checked_id(response,chat,bot)
     print("ZEUS_HOURLY_ACK message_id="+str(message_id))
-    print("ZEUS_V61_HOURLY_SECTION_ACK BTC-USDT-SWAP")
+    print("ZEUS_V61_HOURLY_SECTION_ACK BTCUSDT")
     if image is not None:
         response = telegram_photo(token,chat,image,
-                                  "📈 QUANT 6.1 · BTC-USDT-SWAP M30 · Plan điều kiện | OKX perp · nghiên cứu",
+                                  "📈 QUANT 6.1 · BTCUSDT M30 · Plan điều kiện | Bitget perp · nghiên cứu",
                                   reply_id=message_id)
         photo_id = checked_id(response,chat,bot)
         print("ZEUS_V61_HOURLY_PHOTO_ACK message_id="+str(photo_id))

@@ -49,7 +49,7 @@ class FeedFailure(ValueError):
 
 
 def provider_failure(provider, *, stage, code=None, http_status=None):
-    codes = _TD_CODES if provider=="TWELVE" else _OKX_CODES
+    codes = _TD_CODES if provider=="TWELVE" else _OKX_CODES if provider=="OKX" else {}
     # Do not stringify arbitrary body objects or emit unknown numeric strings.
     code = str(code) if type(code) in (int,str) else None
     if code in codes:
