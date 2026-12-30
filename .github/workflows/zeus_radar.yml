@@ -1,239 +1,84 @@
-name: ZEUS Quant Engine Radar
+name: ZEUS Exchange Public Feed Probe
 on:
-  schedule:
-    - cron: '*/30 * * * *'
   workflow_dispatch:
-    inputs:
-      route_check:
-        description: 'Send one neutral Quant delivery test; do not scan or change tracker'
-        type: boolean
-        default: false
-  workflow_call:
-    secrets:
-      TELEGRAM_BOT_TOKEN:
-        required: false
-      TELEGRAM_CHAT_ID:
-        required: false
-      QUANT_PRIVATE_TELEGRAM_BOT_TOKEN:
-        required: true
-      QUANT_PRIVATE_TELEGRAM_CHAT_ID:
-        required: true
-      TWELVE_DATA_API_KEY:
-        required: false
-      TWELVEDATA_API_KEY:
-        required: false
-      ZEUS_SITE_SERVICE_TOKEN:
-        required: false
-      ZEUS_ICT_STATUS_URL:
-        required: false
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/zeus_radar.yml'
-      - 'zeus_*.py'
-      - 'docs/index.html'
-      - 'data/options_surface.json'
-  pull_request:
-    paths:
-      - 'zeus_*.py'
-      - 'docs/index.html'
-      - 'data/options_surface.json'
-      - 'tests/**'
-      - '.github/workflows/zeus_radar.yml'
 permissions:
   contents: read
-concurrency:
-  group: zeus-radar-${{ github.ref }}
-  cancel-in-progress: false
 jobs:
-  validate:
-    if: github.event_name == 'pull_request' || github.event_name == 'push'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-          cache: pip
-      - run: pip install -r requirements.txt
-      - run: python -m py_compile zeus_*.py
-      - run: python zeus_quant_engine.py --self-test
-      - run: python -m pytest -q tests
-  route_check:
-    if: github.event_name == 'workflow_dispatch' && inputs.route_check == true && github.ref == 'refs/heads/main'
+  public_market_probe:
+    if: github.repository == 'toktoki203/zeus-xauusd-alert' && github.ref == 'refs/heads/zeus-exchange-public-probe-20261230' && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 3
-    env:
-      TELEGRAM_BOT_TOKEN: ${{ secrets.QUANT_PRIVATE_TELEGRAM_BOT_TOKEN }}
-      TELEGRAM_CHAT_ID: ${{ secrets.QUANT_PRIVATE_TELEGRAM_CHAT_ID }}
     steps:
-      - name: Verify private bot and send one neutral test
+      - name: Check independent public market APIs only; no secrets, orders, cache, or notifications
         shell: bash
         run: |
-          python - <<'PY'
-          import json, os, urllib.request
-          token = os.environ.get("TELEGRAM_BOT_TOKEN", "")
-          chat_id = os.environ.get("TELEGRAM_CHAT_ID", "")
-          if not token or not chat_id.isdigit():
-              raise SystemExit("Private route missing or invalid")
-          def call(method, payload):
+          python3 - <<'PY'
+          import json, math, time
+          from urllib.request import urlopen, Request
+          from urllib.error import HTTPError, URLError
+          from urllib.parse import urlencode
+          from datetime import datetime, timezone
+          def get(url):
               try:
-                  req = urllib.request.Request("https://api.telegram.org/bot" + token + "/" + method,
-                      data=json.dumps(payload).encode(), headers={"Content-Type": "application/json"}, method="POST")
-                  with urllib.request.urlopen(req, timeout=15) as response:
-                      body = json.load(response)
-                  if not body.get("ok"):
-                      raise ValueError("Telegram rejected")
-                  return body["result"]
-              except Exception:
-                  raise SystemExit("Telegram route verification failed; no retry")
-          bot = call("getMe", {})
-          chat = call("getChat", {"chat_id": chat_id})
-          if bot.get("username", "").lower() != "zeus_zc_quant_bot" or chat.get("type") != "private" or str(chat.get("id")) != chat_id:
-              raise SystemExit("Bot or recipient mismatch; no test sent")
-          res = call("sendMessage", {"chat_id": chat_id, "text": "✅ [TEST 1/2] ZEUS Quant 6.0 · GitHub radar\nKết nối thông báo đã hoạt động. Đây là tin kiểm tra, không phải tín hiệu giao dịch."})
-          if str(res.get("chat", {}).get("id")) != chat_id or res.get("from", {}).get("id") != bot.get("id"):
-              raise SystemExit("Telegram response identity mismatch")
-          print("QUANT_PRIVATE_ROUTE_ACK message_id=" + str(res["message_id"]) + " sender=@zeus_zc_quant_bot chat=private")
+                  with urlopen(Request(url, headers={"Accept":"application/json","User-Agent":"ZEUS-public-feed-probe/1.0"}),timeout=12) as r:
+                      return r.status,json.loads(r.read(2000000))
+              except HTTPError as e:
+                  return e.code,None
+              except (URLError,TimeoutError,OSError,ValueError):
+                  return "NETWORK_OR_JSON_ERROR",None
+          def series(rows):
+              now=int(time.time()*1000)
+              data={}
+              for row in rows:
+                  ts,o,h,l,c,v=row
+                  ts=int(ts); vals=list(map(float,(o,h,l,c,v)))
+                  if ts+900000>now-45000: continue
+                  o,h,l,c,v=vals
+                  if ts%900000 or not all(math.isfinite(z) for z in vals) or min(o,h,l,c)<=0 or h<max(o,c,l) or l>min(o,c,h) or v<0:
+                      raise ValueError("Invalid bar")
+                  data[ts]=v
+              timestamps=sorted(data)
+              if len(timestamps)<20:
+                  return {"closed_bars":len(timestamps),"status":"INSUFFICIENT"}
+              latest=timestamps[-1]+900000
+              age=(now-latest)/60000
+              gaps=sum(b-a!=900000 for a,b in zip(timestamps,timestamps[1:]))
+              volume=any(v>0 for v in data.values())
+              return {"closed_bars":len(timestamps),"latest_closed_utc":datetime.fromtimestamp(latest/1000,timezone.utc).isoformat(),"fresh":0<=age<=20,"gaps":gaps,"exchange_volume_nonzero":volume,"status":"VALID_SAMPLE" if 0<=age<=20 and gaps==0 and volume else "INVALID_OR_STALE"}
+          out={}
+          bg="https://api.bitget.com/api/v3/market/"
+          sc,d=get(bg+"candles?"+urlencode({"category":"USDT-FUTURES","symbol":"BTCUSDT","interval":"15m","type":"market","limit":100}))
+          b={"venue":"Bitget","instrument":"BTCUSDT USDT-FUTURES","candles_http":sc}
+          try:
+              if sc==200 and d.get("code")=="00000":
+                  b.update(series([r[:6] for r in d["data"]]))
+                  if b["status"]=="VALID_SAMPLE":
+                      s,oi=get(bg+"open-interest-history?"+urlencode({"symbol":"BTCUSDT","period":"15m"}))
+                      b["oi_history_http"]=s
+                      rows=(oi or {}).get("data",{}).get("list",[]) if s==200 and (oi or {}).get("code")=="00000" else []
+                      now=int(time.time()*1000)
+                      verified=[r for r in rows if r.get("symbol")=="BTCUSDT" and int(r["timestamp"])<=now and math.isfinite(float(r["openInterest"])) and float(r["openInterest"])>0]
+                      b["oi_history_samples"]=len(verified)
+                      b["oi_history_fresh"]=bool(verified and now-max(int(r["timestamp"]) for r in verified)<=1200000)
+              else: b["status"]="UNAVAILABLE"
+          except (KeyError,TypeError,ValueError,IndexError,AttributeError):
+              b["status"]="INVALID_SCHEMA"
+          out["bitget"]=b
+          kr="https://futures.kraken.com"
+          sc,d=get(kr+"/api/charts/v1/trade/PF_XBTUSD/15m?count=100")
+          k={"venue":"Kraken Derivatives","instrument":"PF_XBTUSD perpetual","candles_http":sc}
+          try:
+              if sc==200 and isinstance(d,dict) and isinstance(d.get("candles"),list):
+                  k.update(series([[r["time"],r["open"],r["high"],r["low"],r["close"],r["volume"]] for r in d["candles"]]))
+                  if k["status"]=="VALID_SAMPLE":
+                      s,oi=get(kr+"/derivatives/api/v3/tickers/PF_XBTUSD")
+                      k["ticker_http"]=s
+                      t=(oi or {}).get("ticker",{}) if s==200 else {}
+                      k["ticker_identity_verified"]=str(t.get("symbol","")).upper()=="PF_XBTUSD" and t.get("tag")=="perpetual" and not t.get("suspended",True)
+                      k["current_oi_present"]=bool(k["ticker_identity_verified"] and math.isfinite(float(t.get("openInterest",0))) and float(t.get("openInterest",0))>0)
+              else: k["status"]="UNAVAILABLE"
+          except (KeyError,TypeError,ValueError,IndexError,AttributeError):
+              k["status"]="INVALID_SCHEMA"
+          out["kraken"]=k
+          print(json.dumps({"read_only":True,"results":out,"production_write":False,"telegram_send":False,"prices_logged":False},indent=2))
           PY
-  scan:
-    if: github.event_name != 'pull_request' && !(github.event_name == 'workflow_dispatch' && inputs.route_check == true)
-    runs-on: ubuntu-latest
-    timeout-minutes: 12
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-          cache: pip
-      - run: pip install -r requirements.txt
-      - name: Restore v6 setup tracker state
-        if: github.ref == 'refs/heads/main'
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            data/active_setups.json
-            data/daily/
-          key: zeus-v6-tracker-v1-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            zeus-v6-tracker-v1-
-      - name: Scan (no order execution)
-        id: scan
-        env:
-          TWELVE_DATA_API_KEY: ${{ secrets.TWELVE_DATA_API_KEY || secrets.TWELVEDATA_API_KEY }}
-          ZEUS_ENABLE_PROXY: ${{ vars.ZEUS_ENABLE_PROXY }}
-          ZEUS_REPLAY_CAPTURE: ${{ github.ref == 'refs/heads/main' && '1' || '0' }}
-        run: python zeus_quant_engine.py --once > /dev/null
-      - name: Save v6 setup tracker state
-        if: steps.scan.outcome == 'success' && github.ref == 'refs/heads/main'
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            data/active_setups.json
-            data/daily/
-          key: zeus-v6-tracker-v1-${{ github.run_id }}-${{ github.run_attempt }}
-      - name: Private run artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: zeus-radar
-          path: |
-            docs/index.html
-            docs/zeus_radar_state.json
-            docs/signal_history.jsonl
-            docs/snapshots/
-            data/replay_run/
-          retention-days: 3
-      - name: Scan health summary
-        run: |
-          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
-          import json
-          from pathlib import Path
-          s=json.loads(Path("docs/zeus_radar_state.json").read_text())
-          print("### ZEUS research radar — no orders")
-          print("Scan:", s.get("updated_at"))
-          print("| Asset | Source | Mode | Gate | v6.0 | Closed | Snapshot |")
-          print("|---|---|---|---|---|---|---|")
-          for k,d in s.get("assets",{}).items():
-              v6=(d.get("v6_plan") or {}).get("status","—")
-              print("|"+"|".join(str(x or "—").replace("|","/").replace("\n"," ") for x in (k,d.get("source"),d.get("data_mode"),d.get("action_gate"),v6,d.get("closed_at"),d.get("snapshot_image")))+"|")
-          PY
-
-      - name: Restore private delivery reservations
-        if: github.ref == 'refs/heads/main'
-        uses: actions/cache/restore@v4
-        with:
-          path: data/telegram_delivery.json
-          key: zeus-v43-delivery-v1-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            zeus-v43-delivery-v1-
-      - name: Plan Telegram events (no send)
-        id: plan
-        if: github.ref == 'refs/heads/main'
-        env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.QUANT_PRIVATE_TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.QUANT_PRIVATE_TELEGRAM_CHAT_ID }}
-          BOOTSTRAP: ${{ github.event_name == 'push' && github.run_attempt == 1 }}
-        run: |
-          if [ "$BOOTSTRAP" = "true" ]; then python zeus_notify.py plan --bootstrap; else python zeus_notify.py plan; fi
-          python - <<'PY' >> "$GITHUB_OUTPUT"
-          import json
-          from pathlib import Path
-          print("ready="+("true" if json.loads(Path("data/telegram_plan.tmp").read_text()) else "false"))
-          PY
-      - name: Save reservation before any delivery
-        if: steps.plan.outputs.ready == 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: data/telegram_delivery.json
-          key: zeus-v43-delivery-v1-${{ github.run_id }}-${{ github.run_attempt }}
-      - name: Deliver via private ZEUS bot
-        if: steps.plan.outputs.ready == 'true'
-        env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.QUANT_PRIVATE_TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.QUANT_PRIVATE_TELEGRAM_CHAT_ID }}
-        run: python zeus_notify.py send
-
-      - name: Publish latest scan to private ZEUS Site
-        if: always() && !cancelled() && steps.scan.outcome == 'success' && github.ref == 'refs/heads/main' && github.repository == 'toktoki203/zeus-xauusd-alert'
-        continue-on-error: true
-        timeout-minutes: 1
-        env:
-          ZEUS_SITE_SERVICE_TOKEN: ${{ secrets.ZEUS_SITE_SERVICE_TOKEN }}
-        run: python zeus_site_publish.py
-
-      # Separate status channel: never alters existing setup/event delivery.
-      - name: Compute combined report hour
-        id: hourly
-        if: always() && !cancelled() && github.ref == 'refs/heads/main' && github.repository == 'toktoki203/zeus-xauusd-alert' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-        run: |
-          echo "key=zeus-hourly-v1-$(date -u +'%Y-%m-%d-%H')" >> "$GITHUB_OUTPUT"
-          mkdir -p /tmp/zeus-hourly-reservation
-      - name: Restore same-hour report reservation
-        id: hourly_restore
-        if: always() && !cancelled() && steps.hourly.outcome == 'success'
-        uses: actions/cache/restore@v4
-        with:
-          path: /tmp/zeus-hourly-reservation
-          key: ${{ steps.hourly.outputs.key }}
-      - name: Prepare one report per hour
-        id: hourly_prepare
-        if: always() && !cancelled() && steps.hourly_restore.outcome == 'success' && steps.hourly_restore.outputs.cache-hit != 'true'
-        run: date -u > /tmp/zeus-hourly-reservation/reserved
-      - name: Save hourly reservation before sending
-        id: hourly_reserve
-        if: always() && !cancelled() && steps.hourly_prepare.outcome == 'success'
-        uses: actions/cache/save@v4
-        with:
-          path: /tmp/zeus-hourly-reservation
-          key: ${{ steps.hourly.outputs.key }}
-      - name: Deliver combined hourly status
-        if: always() && !cancelled() && steps.hourly_reserve.outcome == 'success'
-        env:
-          SCAN_OK: ${{ steps.scan.outcome == 'success' }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.QUANT_PRIVATE_TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.QUANT_PRIVATE_TELEGRAM_CHAT_ID }}
-          ICT_ENDPOINT: ${{ secrets.ZEUS_ICT_STATUS_URL }}
-        run: python zeus_hourly_report.py
