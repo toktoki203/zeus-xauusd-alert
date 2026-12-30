@@ -1,7 +1,8 @@
 name: ZEUS Quant Engine Radar
 on:
   schedule:
-    - cron: '*/30 * * * *'
+    # Retain 30-minute cadence, avoid GitHub Actions top-of-hour congestion.
+    - cron: '7,37 * * * *'
   workflow_dispatch:
     inputs:
       route_check:
