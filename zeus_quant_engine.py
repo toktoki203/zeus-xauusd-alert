@@ -164,33 +164,69 @@ def validate(f):
     return f.tail(4000)
 
 def _okx_page(path, **params):
+    from urllib.error import HTTPError, URLError
+    from zeus_feed_errors import FeedFailure, provider_failure
+    stage="LATEST" if path=="candles" else "HISTORY"
     url="https://www.okx.com/api/v5/market/"+path+"?"+urlencode(dict(instId="BTC-USDT-SWAP",bar="15m",**params))
-    with urlopen(url,timeout=9) as res:
-        doc=json.load(res)
-    if doc.get("code")!="0" or not doc.get("data"): raise ValueError("OKX không trả nến.")
+    try:
+        with urlopen(url,timeout=9) as res:
+            doc=json.load(res)
+    except HTTPError as error:
+        # Read a bounded error response only to recover a documented numeric
+        # code; never emit its body, message, headers, URL or exception text.
+        code=None
+        try:
+            body=json.loads(error.read(65536))
+            if isinstance(body,dict): code=body.get("code")
+        except Exception:
+            pass
+        raise provider_failure("OKX",stage=stage,code=code,http_status=error.code) from None
+    except (TimeoutError,):
+        raise FeedFailure("NETWORK_TIMEOUT",stage=stage) from None
+    except URLError as error:
+        reason="NETWORK_TIMEOUT" if isinstance(error.reason,TimeoutError) else "NETWORK_UNREACHABLE"
+        raise FeedFailure(reason,stage=stage) from None
+    except OSError:
+        raise FeedFailure("NETWORK_UNREACHABLE",stage=stage) from None
+    except (ValueError,TypeError):
+        raise FeedFailure("RESPONSE_INVALID",stage=stage) from None
+    if not isinstance(doc,dict):
+        raise FeedFailure("RESPONSE_INVALID",stage=stage)
+    if str(doc.get("code"))!="0":
+        raise provider_failure("OKX",stage=stage,code=doc.get("code"))
+    if not isinstance(doc.get("data"),list):
+        raise FeedFailure("RESPONSE_INVALID",stage=stage)
     return doc["data"]
 
 def get_okx(t=None):
+    from zeus_feed_errors import FeedFailure
     t=t or now()
-    raw=_okx_page("candles",limit=300)
-    for i in range(10):
-        last=min(int(r[0]) for r in raw)
-        page=_okx_page("history-candles",limit=100,after=last)
-        new=[r for r in page if int(r[0])<last]
-        if not new: break
-        raw.extend(new)
-    # Confirm flag belongs to this exact trade-candle endpoint. Exclude
-    # future or malformed timestamps; no mark price or synthetic volume.
-    deadline=int(pd.Timestamp(t).timestamp()*1000)
-    rows={int(r[0])+900000:r[1:6] for r in raw if len(r)>8 and str(r[8])=="1"
-          and int(r[0])+900000<=deadline}
-    f=pd.DataFrame.from_dict(rows,orient="index",columns=["open","high","low","close","volume"])
-    f.index=pd.to_datetime(f.index,unit="ms",utc=True)
-    f=validate(f)
+    try:
+        raw=_okx_page("candles",limit=300)
+        if not raw: raise FeedFailure("INSUFFICIENT_HISTORY",stage="LATEST")
+        for i in range(10):
+            last=min(int(r[0]) for r in raw)
+            page=_okx_page("history-candles",limit=100,after=last)
+            new=[r for r in page if int(r[0])<last]
+            if not new: break
+            raw.extend(new)
+        # Confirm flag belongs to this exact trade-candle endpoint. Exclude
+        # future or malformed timestamps; no mark price or synthetic volume.
+        deadline=int(pd.Timestamp(t).timestamp()*1000)
+        rows={int(r[0])+900000:r[1:6] for r in raw if len(r)>8 and str(r[8])=="1"
+              and int(r[0])+900000<=deadline}
+        if len(rows)<325: raise FeedFailure("INSUFFICIENT_HISTORY",stage="VALIDATION")
+        f=pd.DataFrame.from_dict(rows,orient="index",columns=["open","high","low","close","volume"])
+        f.index=pd.to_datetime(f.index,unit="ms",utc=True)
+        f=validate(f)
+    except FeedFailure:
+        raise
+    except (ValueError,TypeError,IndexError,KeyError,OverflowError):
+        raise FeedFailure("INVALID_CANDLES",stage="VALIDATION") from None
     if "volume" not in f or not f.volume.notna().all():
-        raise ValueError("OKX thiếu khối lượng contract hợp lệ")
+        raise FeedFailure("INVALID_CONTRACT_VOLUME",stage="VALIDATION")
     if (np.diff(f.index.asi8)!=900*10**9).any():
-        raise ValueError("Chuỗi M15 OKX có khoảng trống.")
+        raise FeedFailure("CANDLE_GAPS",stage="VALIDATION")
     return f
 
 def aggregate(f,n,anchor_h=0):
@@ -373,32 +409,48 @@ PROXY={"XAUUSD":"GC=F","BTCUSD":"BTC-USD","USTEC":"^NDX"}
 
 def get_twelve(sym,t):
     import requests
-    if sym not in TD: raise ValueError("Mã không thuộc nguồn Twelve Data khóa cứng")
+    from zeus_feed_errors import FeedFailure, provider_failure
+    if sym not in TD: raise FeedFailure("SYMBOL_NOT_ALLOWED",stage="SERIES")
     key=os.getenv("TWELVE_DATA_API_KEY") or os.getenv("TWELVEDATA_API_KEY")
-    if not key: raise ValueError("Thiếu Twelve Data secret")
+    if not key: raise FeedFailure("MISSING_KEY",stage="SERIES")
     try:
         response=requests.get("https://api.twelvedata.com/time_series",
             params={"symbol":TD[sym],"interval":"15min","outputsize":2200,"timezone":"UTC"},
             headers={"Authorization":"apikey "+key},timeout=20)
-        if response.status_code==429:
-            raise TDQuotaBlocked("PROVIDER_429")
-        response.raise_for_status(); doc=response.json()
-        if not isinstance(doc,dict): raise ValueError
-        if str(doc.get("code"))=="429": raise TDQuotaBlocked("PROVIDER_429")
-        if doc.get("status")=="error": raise ValueError
-    except TDQuotaBlocked:
-        raise
-    except (requests.RequestException,ValueError):
-        raise ValueError("Twelve Data không truy cập được") from None
+    except requests.Timeout:
+        raise FeedFailure("NETWORK_TIMEOUT",stage="SERIES") from None
+    except requests.RequestException:
+        raise FeedFailure("NETWORK_UNREACHABLE",stage="SERIES") from None
+    status=response.status_code
+    if status==429:
+        raise TDQuotaBlocked("PROVIDER_429")
+    try:
+        doc=response.json()
+    except (ValueError,TypeError):
+        if status>=400: raise provider_failure("TWELVE",stage="SERIES",http_status=status) from None
+        raise FeedFailure("RESPONSE_INVALID",stage="SERIES") from None
+    code=doc.get("code") if isinstance(doc,dict) else None
+    if str(code)=="429": raise TDQuotaBlocked("PROVIDER_429")
+    if status>=400 or isinstance(doc,dict) and doc.get("status")=="error":
+        raise provider_failure("TWELVE",stage="SERIES",code=code,http_status=status)
+    if not isinstance(doc,dict):
+        raise FeedFailure("RESPONSE_INVALID",stage="SERIES")
     meta=doc.get("meta",{})
-    if str(meta.get("symbol","")).upper()!=TD[sym].upper() or meta.get("interval")!="15min":
-        raise ValueError("Metadata Twelve Data không đúng mã/khung")
-    f=pd.DataFrame(doc.get("values",[]))
-    if f.empty: raise ValueError("Twelve Data không trả nến")
-    f.index=pd.to_datetime(f.datetime,utc=True)+pd.Timedelta(minutes=15)
-    # Grace for feed publication: exclude a candle that just ended.
-    f=f.loc[f.index<=t-pd.Timedelta(seconds=45),["open","high","low","close"]+(["volume"] if "volume" in f else [])]
-    return validate(f.loc[[research_bar_allowed(sym,stamp.to_pydatetime()) for stamp in f.index]])
+    if not isinstance(meta,dict) or str(meta.get("symbol","")).upper()!=TD[sym].upper() or meta.get("interval")!="15min":
+        raise FeedFailure("METADATA_MISMATCH",stage="VALIDATION")
+    try:
+        f=pd.DataFrame(doc.get("values",[]))
+        if f.empty: raise FeedFailure("INSUFFICIENT_HISTORY",stage="VALIDATION")
+        f.index=pd.to_datetime(f.datetime,utc=True)+pd.Timedelta(minutes=15)
+        # Grace for feed publication: exclude a candle that just ended.
+        f=f.loc[f.index<=t-pd.Timedelta(seconds=45),["open","high","low","close"]+(["volume"] if "volume" in f else [])]
+        f=f.loc[[research_bar_allowed(sym,stamp.to_pydatetime()) for stamp in f.index]]
+        if len(f)<325: raise FeedFailure("INSUFFICIENT_HISTORY",stage="VALIDATION")
+        return validate(f)
+    except FeedFailure:
+        raise
+    except (ValueError,TypeError,IndexError,KeyError,AttributeError,OverflowError):
+        raise FeedFailure("INVALID_CANDLES",stage="VALIDATION") from None
 
 def get_twelve_orb_h1(t):
     """One source-locked, metered H1 history call (open-labelled UTC)."""
@@ -503,6 +555,12 @@ def run_cycle(*,uploads=None,live_okx=True,force_briefing=False,offline=False,sy
                 policy,reason=market_status(sym,t)
                 if policy not in ("OPEN","CLOSE_ONLY"):
                     return _inactive(sym,reason,policy)
+                # Operator-held sources remain visible as NO_FEED without
+                # repeatedly calling a verified restricted/unentitled provider.
+                # Existing simulated state is retained and no cross-feed fill.
+                held={x.strip().upper() for x in os.getenv("ZEUS_FEED_HOLD", "").split(",")}
+                if sym in held:
+                    return _inactive(sym,"Nguồn tạm khóa sau kiểm tra feed; không thay thế venue","NO_FEED")
             try:
                 mode="CSV_REPLAY"
                 if offline:

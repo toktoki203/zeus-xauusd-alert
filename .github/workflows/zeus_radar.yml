@@ -12,6 +12,11 @@ on:
         description: 'Read-only input-feed, cache and private-route verification; never send a message'
         type: boolean
         default: false
+      feed_scope:
+        description: 'Feed preflight scope only (all or the two unverified sources)'
+        type: choice
+        options: [all, btc_oil]
+        default: all
   workflow_call:
     secrets:
       TELEGRAM_BOT_TOKEN:
@@ -101,7 +106,13 @@ jobs:
         if: always() && !cancelled()
         env:
           TWELVE_DATA_API_KEY: ${{ secrets.TWELVE_DATA_API_KEY || secrets.TWELVEDATA_API_KEY }}
-        run: python zeus_feed_preflight.py
+          FEED_SCOPE: ${{ inputs.feed_scope }}
+        run: |
+          if [ "$FEED_SCOPE" = "btc_oil" ]; then
+            python zeus_feed_preflight.py --symbols BTCUSD USOIL
+          else
+            python zeus_feed_preflight.py
+          fi
   route_check:
     if: github.event_name == 'workflow_dispatch' && inputs.route_check == true && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
@@ -187,6 +198,7 @@ jobs:
         env:
           TWELVE_DATA_API_KEY: ${{ secrets.TWELVE_DATA_API_KEY || secrets.TWELVEDATA_API_KEY }}
           ZEUS_ENABLE_PROXY: '0'
+          ZEUS_FEED_HOLD: ${{ vars.ZEUS_FEED_HOLD }}
           ZEUS_ORB_ENABLED: ${{ vars.ZEUS_ORB_ENABLED }}
           ZEUS_ORB_INIT: ${{ vars.ZEUS_ORB_INIT }}
           ZEUS_REPLAY_CAPTURE: ${{ github.ref == 'refs/heads/main' && '1' || '0' }}

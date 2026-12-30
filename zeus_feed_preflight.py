@@ -20,6 +20,7 @@ from zeus_market_policy import (
     market_status, source_basis,
 )
 from zeus_td_budget import check_td_budget, TDQuotaBlocked
+from zeus_feed_errors import FeedFailure
 
 UTC = timezone.utc
 # Only fixed statuses, never exceptions, credentials, provider body, raw bars or
@@ -90,6 +91,9 @@ def preflight(symbols=CORE_SYMBOLS + FOREX_SYMBOLS, *, clock=None):
                 row["status"] = "FEED_OK" if has_volume or sym != "BTCUSD" else "VOLUME_INVALID"
         except TDQuotaBlocked:
             row["status"] = "QUOTA_BLOCKED"
+        except FeedFailure as error:
+            row["status"] = "FEED_INVALID_OR_UNREACHABLE"
+            row.update(error.diagnostic())
         except Exception:
             row["status"] = "FEED_INVALID_OR_UNREACHABLE"
     if not budget:

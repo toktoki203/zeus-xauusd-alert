@@ -211,3 +211,12 @@ def test_manual_explicit_symbol_no_tracker_write_and_no_fallback(tmp_path):
     assert set(s["assets"])=={"XAUUSD"}
     td.assert_called_once_with("XAUUSD",t);okx.assert_not_called()
     assert tracker.read_bytes()==previous and s["assets"]["XAUUSD"]["v6_events"]==[]
+
+
+def test_operator_held_feed_does_not_call_provider(tmp_path,monkeypatch):
+    monkeypatch.setenv("ZEUS_FEED_HOLD","BTCUSD,USOIL")
+    t=at("2026-12-30T03:30Z")
+    with env_patch(tmp_path), patch.object(z,"now",return_value=t), patch.object(z,"get_okx") as okx, patch.object(z,"get_twelve") as td, patch.object(z,"check_td_budget") as budget:
+        s=z.run_cycle(symbols=("BTCUSD","USOIL"))
+    okx.assert_not_called(); td.assert_not_called(); budget.assert_not_called()
+    assert all(s["assets"][sym]["data_mode"]=="NO_FEED" for sym in ("BTCUSD","USOIL"))
