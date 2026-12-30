@@ -34,7 +34,7 @@ def caption(sym,d,kind,now):
 
 def manual_plan_caption(sym,d,now):
     """Short, exact source-locked plan for the existing on-demand AMD route."""
-    from zeus_plan_view import view_plan,px
+    from zeus_plan_view import view_plan,px,zone_text,mc_fill_text,order_style
     p=view_plan(sym,d)
     version=(d.get("v6_plan") or {}).get("version") or ("6.1" if sym=="BTCUSD" else "6.0")
     frame=d.get("snapshot_timeframe") or "M15"
@@ -44,8 +44,19 @@ def manual_plan_caption(sym,d,now):
         return title+"\nWAIT · Nguồn thiếu/cũ; không có plan."
     if p["kind"]=="TICKET":
         s=p["ticket"]
-        return "\n".join((title,f"Xu hướng: {s['side']} · mô phỏng / WAIT",f"Entry: {px(s['entry'])}",
-                          f"Stoploss: {px(s['sl'])}",f"TP1/2: {px(s['tp1'])} / {px(s['tp2'])}",f"Lý do: {p['reason']}"))
+        state={"PENDING":"CHỜ ENTRY","ACTIVE":"CHẠM ENTRY","SWING_HOLD":"SWING"}.get(s.get("state"),"THEO DÕI") if p["tracked"] else "ỨNG VIÊN"
+        zone=zone_text(s)
+        entry=f"Entry: {px(s['entry'])}"+(f" (vùng {zone})" if zone else "")
+        fill=mc_fill_text(s) if state in ("ỨNG VIÊN","CHỜ ENTRY") else None
+        if fill:entry+=" · "+fill
+        condition="hủy nếu chạm SL trước Entry" if state in ("ỨNG VIÊN","CHỜ ENTRY") else "theo dõi SL mô phỏng"
+        from zeus_plan_view import number
+        a=d.get("amd_plan") or {};inv=a.get("invalidation_h1")
+        if number(inv) and ((s["side"]=="SELL" and a.get("bias")=="BEARISH_CONTEXT") or (s["side"]=="BUY" and a.get("bias")=="BULLISH_CONTEXT")):
+            condition+=f"; bias gãy nếu H1 đóng {'>' if s['side']=='SELL' else '<'} {px(inv)}"
+        return "\n".join((title,f"Xu hướng: {s['side']} {order_style(s)} · {state} / thực thi WAIT",entry,
+                          f"Stoploss: {px(s['sl'])}",f"TP1/2: {px(s['tp1'])} / {px(s['tp2'])}",
+                          f"Lý do: {p['reason']}; {condition}."))
     branches=[]
     if p["buy"] is not None:branches.append("BUY > "+px(p["buy"]))
     if p["sell"] is not None:branches.append("SELL < "+px(p["sell"]))

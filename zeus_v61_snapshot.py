@@ -92,8 +92,8 @@ def render_crypto_snapshot(f,d,path):
     active=d.get("v6_active") or {}
     from zeus_plan_view import view_plan
     display=view_plan("BTCUSD",d)
-    tracked=display["kind"]=="TICKET"
-    fig.text(.74,.29,"SIMULATED TRACKER; not broker" if tracked else "Entry / SL / TP: chưa xác nhận",color="#94a3b8",fontsize=8)
+    tracked=display["tracked"]
+    fig.text(.74,.29,"SIMULATED TRACKER; not broker" if tracked else "ỨNG VIÊN; chưa theo dõi" if display["kind"]=="TICKET" else "Entry / SL / TP: chưa xác nhận",color="#94a3b8",fontsize=8)
     if not tracked:
         fig.text(.74,.265,display["reason"],color="#eab75b",fontsize=8)
     fig.text(.74,.235,"BSL/SSL: structural OHLC pools",color="#94a3b8",fontsize=8)
