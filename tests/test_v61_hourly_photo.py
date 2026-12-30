@@ -68,5 +68,5 @@ def test_plan_render_no_volume_is_watch_not_entry(tmp_path):
 
 def test_current_tracker_levels_only():
     d=snapshot()["assets"]["BTCUSD"]
-    d["v6_active"]={"source_basis":"BITGET:USDT-FUTURES:BTCUSDT:TRADES","state":"PENDING","entry":49100,"sl":49500,"tp1":48500,"tp2":48000}
+    d["v6_active"]={"source_basis":"BITGET:USDT-FUTURES:BTCUSDT:TRADES","state":"PENDING","side":"SELL","entry":49100,"sl":49500,"tp1":48500,"tp2":48000}
     assert [x[0] for x in plan_levels(d)][:4]==["ENTRY","SL","TP1","TP2"]

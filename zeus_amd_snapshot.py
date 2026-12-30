@@ -53,21 +53,29 @@ def render_snapshot(f,d,path):
         x=mdates.date2num(t);c="#41C9A0" if r.close>=r.open else "#F07883"
         ax.vlines(x,r.low,r.high,color=c,linewidth=.7)
         ax.add_patch(Rectangle((x-delta/2,min(r.open,r.close)),delta,max(abs(r.close-r.open),1e-7),facecolor=c,edgecolor=c,linewidth=.5))
+    from zeus_plan_view import view_plan,chart_lines
+    plan=view_plan(d.get("symbol"),d)
     ax.set_xlim(g.index[0],g.index[-1]+pd.Timedelta(minutes=25))
-    ax.set_ylim(float(g.low.min())*.9995,float(g.high.max())*1.0005)
+    level_prices=[v for _,v,_ in plan["levels"]]
+    ax.set_ylim(min([float(g.low.min())]+level_prices)*.9995,max([float(g.high.max())]+level_prices)*1.0005)
     labels=[]
     for key,name,color in [("amd_daily_open","AMD Open","#B0C4DE"),("asia_high","Asia H","#5EA8F5"),("asia_low","Asia L","#5EA8F5"),("reversal_level","Reclaim","#EBC676"),("gamma_flip","Gamma flip","#EBC676"),("call_wall","Call wall","#C084FC"),("put_wall","Put wall","#C084FC")]:
         v=d.get(key)
         if isinstance(v,(float,int)) and ax.get_ylim()[0]<=v<=ax.get_ylim()[1]:
             if not any(abs(prev-v)<1e-8 for prev in labels):
                 ax.axhline(v,color=color,linestyle="--",linewidth=.7,alpha=.8);ax.text(1.015,v,f"{name} {v:,.2f}",transform=ax.get_yaxis_transform(),color=color,fontsize=8,va="center");labels.append(v)
+    for name,v,color in plan["levels"]:
+        ax.hlines(v,g.index[-1]-pd.Timedelta(hours=2),g.index[-1]+pd.Timedelta(minutes=25),color=color,ls="--",lw=1.5)
+        ax.annotate(f"{name.strip()} {v:,.2f}",(g.index[-1],v),ha="right",va="bottom",fontsize=7.5,color=color)
     ax.grid(axis="y",alpha=.13);ax.tick_params(colors="#B7C7DE",labelsize=9);ax.xaxis.set_major_formatter(mdates.DateFormatter("%d/%m %H:%M",tz=ZoneInfo("Asia/Ho_Chi_Minh")))
     for sp in ax.spines.values():sp.set_color("#334155")
     fig.text(.08,.94,f"ZEUS  /  {d.get('symbol')}  ·  M15 · {d.get('action_gate','WAIT')}",color="#F4F7FB",fontsize=18,weight="bold")
     fig.text(.08,.89,f"Nến M15 đóng {d.get('timestamp_vn','—')} VN  |  {d.get('source','Research')} · bối cảnh H1",color="#A9B9D0",fontsize=10)
     fig.text(.08,.845,f"R_K {d.get('r_k','—')}   •   W2 Z {d.get('w2_z','—')}   •   {d.get('v43_guard','—')}",color="#EBC676",fontsize=10)
     def px(x):return f"{x:,.2f}" if isinstance(x,(int,float)) else "—"
-    fig.text(.79,.65,"MC 72H\nQ10 "+px(d.get("mc_q10"))+"\nQ50 "+px(d.get("mc_q50"))+"\nQ90 "+px(d.get("mc_q90")),color="#CBD5E1",fontsize=10,linespacing=1.6)
+    import textwrap
+    summary="\n".join("\n".join(textwrap.wrap(line,29,break_long_words=False)) for line in chart_lines(plan))
+    fig.text(.79,.69,summary,color="#CBD5E1",fontsize=8.5,linespacing=1.45,va="top")
     fig.text(.08,.045,"Model distribution · research only · no execution ticket on WAIT",color="#A9B9D0",fontsize=9)
     fd,tmp=tempfile.mkstemp(suffix=".png",dir=path.parent);os.close(fd)
     try:
