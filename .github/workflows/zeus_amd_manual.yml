@@ -34,7 +34,7 @@ jobs:
           import os
           from datetime import datetime, timezone
           from zeus_quant_engine import STATE_FILE, OUT, read_json
-          from zeus_notify import age_ok, caption, send_plan
+          from zeus_notify import age_ok, manual_plan_caption, send_plan
           now = datetime.now(timezone.utc)
           state = read_json(STATE_FILE, {})
           d = (state.get("assets") or {}).get("XAUUSD") or {}
@@ -45,5 +45,5 @@ jobs:
           c = os.getenv("TELEGRAM_CHAT_ID")
           if not t or not c:
               raise SystemExit("Existing Telegram secrets unavailable; no message sent.")
-          send_plan([{"caption":caption("XAUUSD", d, "AMD PLAN ON DEMAND", now), "image":image}], t, c)
+          send_plan([{"caption":manual_plan_caption("XAUUSD", d, now), "image":image}], t, c)
           PY

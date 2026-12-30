@@ -21,13 +21,9 @@ def plan_levels(d):
     def add(label,value,color):
         if isinstance(value,(float,int)) and not isinstance(value,bool) and math.isfinite(value) and value>0:
             levels.append((label,float(value),color))
-    if active.get("source_basis")==BITGET_BTC_BASIS and d.get("source")==BITGET_BTC_SOURCE and active.get("state") in ("PENDING","ACTIVE","SWING_HOLD"):
-        for name,key,col in (("ENTRY","entry","#60a5fa"),("SL","sl","#f17680"),
-                             ("TP1","tp1","#29b792"),("TP2","tp2","#29b792")):
-            add(name,active.get(key),col)
-    else:
-        add("WATCH > ",plan.get("watch_buy_above"),"#29b792")
-        add("WATCH < ",plan.get("watch_sell_below"),"#f17680")
+    from zeus_plan_view import view_plan
+    for name,value,color in view_plan("BTCUSD",d)["levels"]:
+        add(name,value,color)
     if liq.get("source_type")=="STRUCTURAL_OHLC_POOL" and liq.get("is_l2") is False:
         add("BSL proxy",liq.get("nearest_bsl_pool"),"#a78bfa")
         add("SSL proxy",liq.get("nearest_ssl_pool"),"#a78bfa")
@@ -94,13 +90,17 @@ def render_crypto_snapshot(f,d,path):
     for idx,(label,value,col) in enumerate(levels):
         fig.text(.74,.55-idx*.039,f"{label}  {v(value)}",color=col,fontsize=9)
     active=d.get("v6_active") or {}
-    tracked=active.get("source_basis")==BITGET_BTC_BASIS and d.get("source")==BITGET_BTC_SOURCE and active.get("state") in ("PENDING","ACTIVE","SWING_HOLD")
-    fig.text(.74,.29,"SIMULATED TRACKER; not broker" if tracked else "Watch triggers, not limit orders",color="#94a3b8",fontsize=8)
-    fig.text(.74,.25,"BSL/SSL: structural OHLC pools",color="#94a3b8",fontsize=8)
-    fig.text(.74,.21,"OI: unavailable | no fake-volume proof",color="#94a3b8",fontsize=8)
+    from zeus_plan_view import view_plan
+    display=view_plan("BTCUSD",d)
+    tracked=display["kind"]=="TICKET"
+    fig.text(.74,.29,"SIMULATED TRACKER; not broker" if tracked else "Entry / SL / TP: chưa xác nhận",color="#94a3b8",fontsize=8)
+    if not tracked:
+        fig.text(.74,.265,display["reason"],color="#eab75b",fontsize=8)
+    fig.text(.74,.235,"BSL/SSL: structural OHLC pools",color="#94a3b8",fontsize=8)
+    fig.text(.74,.20,"OI context | no fake-volume proof",color="#94a3b8",fontsize=8)
     if not g.volume.notna().any():
         vol.text(.5,.5,"No reported volume",transform=vol.transAxes,ha="center",color="#94a3b8")
-    fig.text(.74,.16,"Dashed = conditional price levels\nNo guaranteed direction or timing",color="#94a3b8",fontsize=8,linespacing=1.4)
+    fig.text(.74,.15,"Dashed = conditional M15 levels\nClose + retest required",color="#94a3b8",fontsize=8,linespacing=1.4)
     fig.text(.075,.04,"Completed M30 pairs from Bitget M15 · dashed = conditional plan · no execution" if bitget else "Completed M30 pairs from supplied M15 · dashed = conditional plan · no execution",color="#94a3b8",fontsize=8)
     path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
     fig.savefig(path,dpi=100,facecolor=fig.get_facecolor());plt.close(fig)

@@ -32,6 +32,25 @@ def caption(sym,d,kind,now):
       f"MC 72h (mô hình) {v('mc_q10')} / {v('mc_q50')} / {v('mc_q90')}\n"
       f"ĐỨNG NGOÀI — {v('reason')}\nKhông phải tín hiệu khớp lệnh.")[:1000]
 
+def manual_plan_caption(sym,d,now):
+    """Short, exact source-locked plan for the existing on-demand AMD route."""
+    from zeus_plan_view import view_plan,px
+    p=view_plan(sym,d)
+    title=f"ZEUS · {display_symbol(sym)} · AMD PLAN · M15 · {d.get('timestamp_vn','—')} VN"
+    title+=" | "+source_label(sym)+(" (không phải OANDA)" if sym=="XAUUSD" else "")
+    if not age_ok(d,now) or p["kind"]=="UNAVAILABLE":
+        return title+"\nWAIT · Nguồn thiếu/cũ; không có plan."
+    if p["kind"]=="TICKET":
+        s=p["ticket"]
+        return "\n".join((title,f"Xu hướng: {s['side']} · mô phỏng / WAIT",f"Entry: {px(s['entry'])}",
+                          f"Stoploss: {px(s['sl'])}",f"TP1/2: {px(s['tp1'])} / {px(s['tp2'])}",f"Lý do: {p['reason']}"))
+    branches=[]
+    if p["buy"] is not None:branches.append("BUY > "+px(p["buy"]))
+    if p["sell"] is not None:branches.append("SELL < "+px(p["sell"]))
+    return "\n".join((title,f"Xu hướng: {p['bias']} · PLAN ĐIỀU KIỆN",
+                      ("Mốc chờ: "+" / ".join(branches)) if branches else "Mốc chờ: chưa xác nhận",
+                      "Entry / SL / TP1 / TP2: —",f"Lý do: {p['reason']}; đóng M15 + retest."))
+
 def age_ok(d,now,max_minutes=20):
     try:return d.get("stale") is False and timedelta(0)<=now-datetime.fromisoformat(d["closed_at"])<=timedelta(minutes=max_minutes)
     except (KeyError,ValueError,TypeError):return False
@@ -151,21 +170,17 @@ def brief_asset_line(sym,d,now):
     if sym=="XAUUSD":label+=" (không phải OANDA)"
     if d.get("data_mode")=="MARKET_CLOSED":
         return f"· {title}: Đóng phiên"
+    if d.get("data_mode")=="NO_FEED" and "tạm khóa" in str(d.get("reason","")):
+        return f"· {title}: Tạm khóa feed"
     if not source_ok(sym,d) or not age_ok(d,now):
         status="Không đủ nến mới"
         if source!=source_label(sym):status="Nguồn sai/thiếu";label="kỳ vọng "+label
     else:
-        orb=d.get("ny_orb") or {}
-        orb_ticket=orb.get("ticket") or {}
-        if sym=="XAUUSD" and orb_ticket.get("state") in ("PENDING","ACTIVE") and orb_ticket.get("source_basis")==source_basis(sym):
-            return f"· {title}: {orb_ticket.get('side','—')} NY ORB (mô phỏng) | {label}"[:123]
-        tracked=d.get("v6_active") or {}
-        if tracked.get("state") in ("PENDING","ACTIVE","SWING_HOLD") and tracked.get("side") in ("BUY","SELL") and tracked.get("source_basis")==source_basis(sym):
-            state={"PENDING":"chờ entry","ACTIVE":"theo dõi","SWING_HOLD":"swing"}[tracked["state"]]
-            status=f"{tracked['side']} {state} (mô phỏng)"
-        else:
-            status="Theo dõi · chưa có kèo"
-    return f"· {title}: {status} | {label}"[:123]
+        from zeus_plan_view import compact
+        status=compact(sym,d)
+        closed=datetime.fromisoformat(d["closed_at"]).astimezone(VN)
+        label+=f" · M15 {closed:%H:%M}"
+    return f"· {title}: {status} | {label}"
 
 
 def make_plan(snap,previous,now,bootstrap=False,allow_daily=True):
@@ -185,7 +200,16 @@ def make_plan(snap,previous,now,bootstrap=False,allow_daily=True):
         if key not in reserve:
             v=now.astimezone(VN)
             briefing_symbols=("BTCUSD",) if crypto_only else (*CORE_SYMBOLS,*(s for s in FOREX_SYMBOLS if s in allowed_assets and allowed_assets[s].get("data_mode")!="MARKET_CLOSED"))
-            lines=[f"📊 ZEUS · {title} · {v:%H:%M %d/%m} VN",*(brief_asset_line(sym,assets.get(sym),now) for sym in briefing_symbols),"Nghiên cứu · không đặt lệnh."]
+            lines=[f"📊 ZEUS · {title} · {v:%H:%M %d/%m} VN",*(brief_asset_line(sym,assets.get(sym),now) for sym in briefing_symbols)]
+            footer="WATCH = M15 đóng + retest; Entry/SL/TP chưa xác nhận. Nghiên cứu."
+            # Keep the disclaimer and whole lines; avoid silent partial prices if all seven assets are present.
+            while len("\n".join(lines+[footer]))>1000:
+                largest=max(range(1,len(lines)),key=lambda j:len(lines[j]))
+                # Fallback summaries remain explicit, with full details on the current dashboard.
+                if len(lines[largest])<100:break
+                title_only=lines[largest].split(":",1)[0]
+                lines[largest]=title_only+": Xem plan chi tiết trên ZEUS Hub"
+            lines.append(footer)
             # A single fresh chart may accompany the consolidated caption; no
             # independent photo/WAIT send. Conference of all assets stays one message.
             photo_sym="BTCUSD" if crypto_only else "XAUUSD"

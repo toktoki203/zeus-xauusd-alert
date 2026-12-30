@@ -186,7 +186,11 @@ def draw_session_card(d,f,outfile):
         v6=d.get("v6_plan") if isinstance(d.get("v6_plan"),dict) else None
         v6a=d.get("v6_active") if isinstance(d.get("v6_active"),dict) else None
         s_v6=v6.get("setup") if (v6 and v6.get("status") in ("SIGNAL_BUY","SIGNAL_SELL") and isinstance(v6.get("setup"),dict)) else None
-        ov=v6a if v6a else s_v6
+        from zeus_plan_view import view_plan,chart_lines
+        view=view_plan('XAUUSD',d)
+        ov=view['ticket']
+        v6a=ov if ov and ov.get('state') in ('PENDING','ACTIVE','SWING_HOLD') else None
+        s_v6=ov if ov and not v6a else None
         if v6a:
             badge='SWING · MÔ PHỎNG' if v6a.get('state')=='SWING_HOLD' else f"{v6a.get('side','')} · {'CHỜ ENTRY' if v6a.get('state')=='PENDING' else 'CHẠM ENTRY'}"
             bcol=teal if v6a.get('side')=='BUY' else red
@@ -238,7 +242,7 @@ def draw_session_card(d,f,outfile):
             color={'BULLISH_CONTEXT':teal,'BEARISH_CONTEXT':red}.get(a.get('bias'),mut)
             ax.fill_between([t0,24],low,high,color=color,alpha=.17)
             ax.hlines(zone,t0,24,ls=':',color=color,lw=1)
-            if t0<22.75:
+            if t0<22.75 and view["kind"]!="WATCH":
                 ax.annotate('OB hội tụ' if p['complete'] else 'OB tạm',(23.9,high),xytext=(0,5),ha='right',textcoords='offset points',fontsize=9,weight='bold',color=color)
             if a.get('scenario_type') in ('CONTINUATION_PULLBACK','MEAN_REVERSION_RANGE'):
                 dest=a.get('target_d')
@@ -268,6 +272,12 @@ def draw_session_card(d,f,outfile):
                 y_pos=val if last_y is None else max(val,last_y+gap)
                 last_y=y_pos
                 ax.annotate(lbl,(t0,val),xytext=(x_tag,y_pos),textcoords='data',ha='right' if t0>tl['view_start']+4 else 'left',va='center',fontsize=7.8,weight='bold',color=col_l,bbox=dict(fc='white',ec=col_l,alpha=.92,boxstyle='round,pad=.16'),arrowprops=dict(arrowstyle='-',color=col_l,lw=.6) if abs(y_pos-val)>1e-4 else None,zorder=8)
+        if view["kind"]=="WATCH":
+            for label,val,col_l in view["levels"]:
+                ax.update_datalim([(t0,val),(24.,val)])
+                ax.hlines(val,t0,24,colors=col_l,linestyles="--",linewidth=1.6,zorder=5)
+                ax.annotate(f"{label}{_fmt(val)}",(23.9,val),ha="right",va="bottom",fontsize=8,color=col_l,
+                            bbox=dict(fc="white",ec="none",alpha=.9,pad=1),zorder=8)
         ax.margins(y=.19)
         ax.set_xlim(tl['view_start']-.1,24.1);ticks=np.arange(math.ceil(tl['view_start']/2)*2,25,2)
         ax.set_xticks(ticks,[f'{h:02d}:00' for h in ticks]);ax.grid(alpha=.3);ax.tick_params(colors=mut,labelsize=9)
@@ -316,10 +326,12 @@ def draw_session_card(d,f,outfile):
             eu_lines[1]=f"SL* {_fmt(ov['sl'])} · R:R tới TP2 1:{ov.get('rr_net',0):.2f}"
             us_lines[0]=f"TP1 {_fmt(ov['tp1'])} (chốt 40% → dời SL về BE+0.1R)"
             us_lines[1]=f"TP2 {_fmt(ov['tp2'])} (Cổng Swing Hold ER≥0.38 hoặc Bounce thoát)"
+        elif view["kind"]=="WATCH":
+            eu_lines=chart_lines(view)
         elif a.get("scenario_type")=="MEAN_REVERSION_RANGE":
             eu_lines[0]="Kịch bản chính dừng tại OB. Các điều kiện đánh giá lại"
             us_lines[0]="Chưa chiếu tiếp đến D. Đánh giá lại khi có nến mới."
-        box(.055,.18,.43,.17,f"03 / ÂU · London {int(lon):02d}:00 – NY {int(ny):02d}:00",eu_lines,red if (ov and ov.get('side')=='SELL') or (not ov and p['side']=='LOWER') else teal)
+        box(.055,.18,.43,.17,"03 / PLAN ĐIỀU KIỆN" if view["kind"]=="WATCH" else f"03 / ÂU · London {int(lon):02d}:00 – NY {int(ny):02d}:00",eu_lines,red if (ov and ov.get('side')=='SELL') or (not ov and p['side']=='LOWER') else teal)
         box(.515,.18,.43,.17,f"04 / MỸ · New York {int(ny):02d}:00 – 24:00",us_lines,teal)
         sum_txt=a.get('plan_summary','WAIT')
         if ov:
